@@ -30,7 +30,7 @@
   上下文窗口容易被截断；本地显存不足时可以调小。
 - 旧配置无需修改：新字段均有默认值，缺失时按默认值解析；未知字段仍原样保留。
 - 新增单元测试覆盖提示词注入清洗、JSON 决策解析、相似度、配置兼容、跳过记录与
-  AI 用量汇总；单元测试由 84 个增加到 118 个。
+  AI 用量汇总；单元测试由 84 个增加到 120 个。
 
 ### 适配 DeepSeek API 更新
 
@@ -52,7 +52,8 @@
 - 旧版本把含 Cookie 与 API Key 的 `config.toml` 写进了 `src-tauri/`，并被提交到公开仓库。
   现已从版本控制与**全部历史**中移除，`.gitignore` 改为不带根锚定的匹配，CI 会校验运行时数据文件
   未被跟踪。
-  > ⚠️ 如果你曾 clone 过该仓库：泄露过的 B站 会话与 API Key 必须吊销（光删文件不够）。
+  > [!IMPORTANT]
+  > 如果你曾 clone 过该仓库：泄露过的 B站 会话与 API Key 必须吊销（光删文件不够）。
 - `tauri.conf.json` 收窄 allowlist：移除未使用的 `fs`（此前为 `**` 全盘读写）、`path`、`process`、
   `clipboard`、`protocol`，`dialog` 收窄为 `open`；同步精简 `Cargo.toml` 的 tauri features。
 - 手动填写的 Cookie 改为**先校验再落盘**，校验失败时回滚原有凭证。
@@ -107,3 +108,14 @@
 - 单元测试由 19 个增加到 84 个，clippy 0 警告，前端构建 0 警告（此前 54 条）。
 - 新增 `src-tauri/.cargo/config.toml`：开发与测试的数据目录隔离到 `target/dev-data`，
   避免运行时数据混进源码目录。
+
+### 文档
+
+- 重构 README：按「定位 → 功能 → 快速开始 → 配置 → 工作方式 → 文档索引 → 常见问题」组织，移除全部 emoji
+  与 ASCII 目录树，改用 mermaid 流程图与表格；修正过时信息：Rust 版本要求（1.75 → 1.89）、安装包体积
+  （实测 NSIS 2.32 MB / MSI 3.16 MB）、前端产物体积（202 KB，gzip 56 KB）、单元测试数量（120 个）。
+- 新增 `docs/` 分册：`configuration.md`（全部字段与默认值）、`ai-providers.md`（引擎选型、回退、安全门、
+  提示注入防护、用量预算）、`data-and-backup.md`（数据目录、备份迁移、清理与安全须知）、
+  `development.md`（构建、测试、`release.py`、CI）、`troubleshooting.md`（按现象排查）。
+- 新增 `LICENSE`（MIT）：此前只有 README 与 `Cargo.toml` 里的许可证声明，仓库没有许可证正文。
+- README 的「更新记录」改为指向 [CHANGELOG.md](CHANGELOG.md) 与 Releases，避免同一份变更两处维护、内容漂移。

@@ -1,433 +1,306 @@
-# BiliCommentBot-Rust
+<p align="center">
+  <img src="src-tauri/icons/128x128@2x.png" width="88" alt="BiliCommentBot-RS 应用图标：B 站风格的对话机器人">
+</p>
 
-B站评论自动回复机器人 **Rust + Tauri 桌面版**（Windows GUI）
+<h1 align="center">BiliCommentBot-RS</h1>
 
-基于 [BiliCommentBot (Python Web UI版)](https://github.com/Janson20/BiliCommentBot) 完整移植。
+<p align="center"><strong>B站评论自动回复机器人，Rust + Tauri 桌面应用，模型可跑在云端也可以跑在本机。</strong></p>
+
+<p align="center">
+  <a href="https://github.com/Janson20/BiliCommentBot-Rust/actions/workflows/ci.yml"><img src="https://github.com/Janson20/BiliCommentBot-Rust/actions/workflows/ci.yml/badge.svg" alt="CI 状态"></a>
+  <a href="https://github.com/Janson20/BiliCommentBot-Rust/releases"><img src="https://img.shields.io/github/v/release/Janson20/BiliCommentBot-Rust?label=release" alt="最新版本"></a>
+  <a href="https://github.com/Janson20/BiliCommentBot-Rust/releases"><img src="https://img.shields.io/github/downloads/Janson20/BiliCommentBot-Rust/total" alt="下载量"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="许可证 MIT"></a>
+  <a href="https://github.com/Janson20/BiliCommentBot-Rust/releases"><img src="https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-lightgrey" alt="平台 Windows 10/11 x64"></a>
+  <a href="docs/development.md"><img src="https://img.shields.io/badge/rust-1.89%2B-orange" alt="Rust 1.89 及以上"></a>
+  <a href="https://tauri.app"><img src="https://img.shields.io/badge/Tauri-1.6-24C8DB" alt="Tauri 1.6"></a>
+</p>
+
+<p align="center">
+  <a href="#这是什么">这是什么</a> ·
+  <a href="#功能">功能</a> ·
+  <a href="#快速开始">快速开始</a> ·
+  <a href="#配置">配置</a> ·
+  <a href="#工作方式">工作方式</a> ·
+  <a href="#文档">文档</a> ·
+  <a href="#常见问题">常见问题</a> ·
+  <a href="#开发与贡献">开发与贡献</a>
+</p>
 
 ---
 
-## 功能特性
+## 这是什么
 
-- 🖥️ **原生 Windows GUI**：Rust + Tauri 1.x + Svelte 构建，轻量 < 8MB 安装包
-- 🤖 自动监控 B 站视频的新增评论
-- 🧠 **多 AI 引擎**：DeepSeek API + **Ollama 本地模型** + **OpenAI 兼容端点**（OpenAI / OpenRouter / SiliconFlow / LM Studio / vLLM 等），可自由切换
-- 🔌 **provider 回退**：主引擎重试后仍失败时自动切到备用引擎，并提供「保存并测试连接」与模型列表拉取
-- 🛡️ **AI 安全门**：结构化 JSON 决策（回复 / 跳过 + 风险 + 置信度），广告、引战、敏感、无意义评论直接跳过；评论用边界标记隔离，防提示注入
-- 🧵 **上下文升级**：楼中楼按「根评论 → 父评论」组织，历史回复作为风格示例，近期回复做相似度去重
-- 📊 **AI 用量与预算**：解析 token 用量、按配置单价估算费用；日预算用尽时告警并暂停 AI 调用
-- 📝 **链式回复支持（楼中楼）**：递归获取并回复多层级子评论
-- 🔑 **扫码登录**：B 站 APP 扫码获取 Cookie，支持手动输入 + 自动刷新
-- 👍 回复后自动点赞评论 / 点赞用户最新视频（可选）
-- 👥 仅给关注了你的用户视频点赞（可选）
-- 🧹 **评论过滤**：关键词黑白名单、评论长度、用户 UID 黑白名单三重过滤，精准控制回复范围
-- 🌐 **新手教程向导**：首次启动 5 步分步引导 — B站登录 → AI引擎 → 回复设置 → 安全设置 → 完成，也支持一键导入 Python 版所有配置和历史
-- 📊 实时仪表盘：运行状态、已回复统计、最近日志，支持「立即检查」手动触发一轮评论扫描
-- ⚙️ **配置热更新**：修改后立即生效无需重启
-- 📜 实时日志查看 + 分级别过滤 + 搜索 + 导出
-- 📋 回复历史记录查看 + 按日期分组 + 清除（SQLite 存储，首次自动迁移旧 JSON 数据）
-- 🔔 **异常提醒横幅**：B站登录失效、连续请求失败等问题会在界面上常驻提示，不再只写进日志（机器人跑一晚上没人看着时尤其重要）
-- 🔒 登录密码保护（启动锁屏，bcrypt 哈希，兼容旧版 SHA-256 自动升级）
-- 🖥️ **系统托盘常驻**：关闭窗口时可选择「最小化到托盘」让机器人继续后台运行。托盘菜单提供 **显示主窗口 / 启动机器人 / 停止机器人 / 立即检查 / 退出程序**，不必打开窗口也能控制
-- 🚀 **开机自启**：一键写入注册表 Run 项，开机后静默启动到托盘（不弹窗）。配置完整（已登录 + 已配好 AI）时**机器人会自动开始工作**，无需手动点「启动」
-- 📁 **数据统一存放**：配置、历史、Cookie、缓存、日志都在 `%APPDATA%\BiliCommentBot-RS`，升级/重装不丢；旧版本遗留在程序目录的数据会在首次启动时自动迁移
-- 📝 **日志落盘**：按 `[logging]` 写入 `logs/bot.log`，超过 5MB 自动轮转（正式版没有控制台窗口，日志文件是唯一的排查手段）
-- 🔂 **请求重试**：所有 B站 请求与 AI 调用按 `[rate_limit]` 的 `max_retries` / `retry_delay` 做指数退避重试，并遵守 `Retry-After`
-- 📉 **成本可控**：`[ai] daily_token_budget` 超限后当天不再调用 AI，仪表盘显示今日调用量、token、跳过数与估算费用
-- 🔒 **单实例保护**：重复启动会提示并退出，避免两个实例抢同一份历史库而重复回复
-- 🔑 **安全的凭证写入**：手动填写的 Cookie 会**先校验再保存**，校验失败时完整保留原有登录
-- 🗑️ **一键清空**：只清理数据目录内已知的运行时文件（会先把清单展示给你），需输入确认文字
-- 🐳 体积轻量：前端 ~44KB gzipped，Rust 后端无运行时
+**BiliCommentBot-RS 是一个 B站评论自动回复桌面机器人。** 它定时轮询你投稿视频下的新评论，按关键词、长度、用户 UID 规则过滤，把通过过滤的评论交给 AI 生成回复，再以你的账号发表；每一步都写入本地 SQLite，用于去重、跳过记录与用量统计。
+
+它解决的问题很具体：UP 主想回评论但回不过来，而直接让大模型自由发挥又容易踩坑——广告灌水也回、引战也回、同一句话换个说法反复回。所以这里有三层约束：
+
+- **生成前过滤**：关键词、长度、UID 黑白名单，命中即跳过，不消耗 token；
+- **生成时判断**：AI 安全门要求模型输出结构化决策，广告、引战、敏感、无意义评论直接跳过，并给出风险与置信度；
+- **生成后校验**：与近期回复做相似度比对，过于相似就重写一次。
+
+整个应用是 Windows 原生桌面程序，不依赖 Docker、不需要开浏览器：安装包 NSIS 版 2.32 MB、MSI 版 3.16 MB（[v1.0.0 发布产物](https://github.com/Janson20/BiliCommentBot-Rust/releases/tag/v1.0.0)实测），前端产物 202 KB、gzip 后 56 KB，所有配置与历史都在本机 `%APPDATA%\BiliCommentBot-RS`。
+
+> [!NOTE]
+> 当前稳定版为 v1.0.0；`main` 分支含尚未发版的改动，逐条记录在 [CHANGELOG.md](CHANGELOG.md)。
+
+---
+
+## 功能
+
+### AI 回复
+
+- **三种引擎可切换** - DeepSeek（云端）、Ollama（本地模型）、任意 OpenAI 兼容端点（OpenAI / OpenRouter / SiliconFlow / LM Studio / vLLM 等），改一行配置即可换。[配置说明](docs/configuration.md)
+- **失败自动回退** - 主引擎按重试策略耗尽后，按 `[ai] fallback` 切换到备用引擎一次，日志与界面标明本轮是否走了回退。[细节](docs/ai-providers.md)
+- **AI 安全门** - 单次调用返回 `{action, reason, risk, confidence, reply}`，广告、引战、敏感、无意义评论跳过；低置信度的跳过不生效，可追加一次复核。[细节](docs/ai-providers.md)
+- **提示注入防护** - 视频标题、简介、评论全部先清洗 HTML/XML 标签与控制字符，再用 `<video>` / `<thread>` / `<comment>` 边界包裹为不可信数据；正文截断到 2000 字符。[细节](docs/ai-providers.md)
+- **上下文与去重** - 楼中楼按「根评论 → 父评论」链路传入，历史回复作为风格示例，新回复与近期回复的字符二元组相似度超阈值时重写一次。
+- **用量与预算** - 解析三家引擎的 token 用量并落库，仪表盘显示今日调用量、跳过数、失败数与估算费用；日预算耗尽后当天停止调用 AI 并提醒。
+
+### 回复控制
+
+- **三重过滤** - 关键词黑白名单（支持 `any` / `all` 匹配与大小写开关）、评论长度区间、用户 UID 黑白名单，可分别开关。
+- **上限与节奏** - `max_process` 是每轮跨所有视频的累计上限；另有请求最小间隔、单条回复间隔、指数退避重试。
+- **预览模式** - `[reply] dry_run = true` 时走完整流程生成回复并写日志，但不发表、不记历史，适合先看效果再放开。
+- **楼中楼递归** - 递归回复子评论，层级由 `max_reply_depth` 控制，回复挂到被回复的那条评论下，并做跨页去重。
+- **点赞可选** - 回复后点赞该评论；可选点赞评论者的最新视频，并限制为「只对关注了你的用户」。
+- **长度保护** - 超过 B站 1000 字符上限的回复会被主动截断并记录警告，而不是提交后被服务端拒绝。
+
+### 运行与运维
+
+- **托盘常驻** - 关闭窗口时按 `[app] close_action` 询问 / 最小化到托盘 / 直接退出；托盘菜单提供显示主窗口、启动机器人、停止机器人、立即检查、退出程序。
+- **开机自启** - 写入当前用户注册表 `Run` 项（无需管理员权限），开机后带 `--minimized` 静默启动到托盘不弹窗。
+- **启动即工作** - `[app] auto_start_bot` 让配置完整的机器在启动时自动开始运行，而不只是拉起一个待在托盘的图标。
+- **异常横幅** - 登录失效、缺少 `bili_jct`、连续失败达 5 次时，界面上常驻横幅提醒，不只写进日志。
+- **日志落盘** - 按 `[logging]` 写入 `logs/bot.log`，级别支持热更新，超过 5MB 自动轮转；正式版没有控制台，日志文件是唯一排查手段。
+- **单实例保护** - 数据目录下的 `app.lock` 文件锁，重复启动会提示并退出，进程崩溃由系统释放锁。
+
+### 界面
+
+- **首次配置向导** - 登录 B站 → 选 AI 引擎 → 回复设置 → 安全设置 → 完成，约 2~3 分钟；也支持从 Python 版一键迁移配置与历史。
+- **配置热更新** - 界面保存后立即生效，机器人不必重启；程序不认识的配置字段在保存时会被原样保留，不会被界面抹掉。
+- **七个页面** - 仪表盘、扫码登录、配置编辑、日志查看、回复历史、系统设置、首次向导；「立即检查」可手动触发下一轮扫描。
+- **密码锁屏** - 启用后启动即锁屏，密码用 bcrypt 哈希存储，旧版 SHA-256 哈希会自动升级。
+- **数据统一存放** - 配置、Cookie、历史库、缓存、日志都在 `%APPDATA%\BiliCommentBot-RS`，升级重装不丢，旧版本遗留在程序目录的数据首次启动自动迁移。
 
 ---
 
 ## 快速开始
 
-### Windows 安装
+### 1. 下载安装
 
-1. 下载最新 `.msi` 安装包：[Releases](https://github.com/Janson20/BiliCommentBot-Rust/releases)
-2. 双击安装，桌面自动创建快捷方式
-3. 首次启动自动弹出**新手教程**，分步完成配置
+从 [Releases](https://github.com/Janson20/BiliCommentBot-Rust/releases) 下载任意一种安装包，双击安装：
 
-### 新手教程流程
+| 安装包 | 大小 | 说明 |
+| --- | --- | --- |
+| `BiliCommentBot-RS_<版本>_x64-setup.exe`（NSIS） | 约 2.3 MB | 推荐，安装快，自带卸载程序 |
+| `BiliCommentBot-RS_<版本>_x64_en-US.msi`（MSI） | 约 3.2 MB | 适合企业环境用组策略分发 |
 
-首次启动时会自动弹出向导。整个流程只需 **2~3 分钟**：
+系统要求：Windows 10 / 11 x64。界面依赖 WebView2 运行时：Windows 11 已内置，Windows 10 一般随 Microsoft Edge 预装；若提示缺失，装一次微软的 Evergreen Runtime 即可。
 
-| 步骤 | 内容 | 可跳过 |
-|------|------|--------|
-| 1. 登录 B 站 | B站 APP 扫码 或 手动输入 Cookie，自动验证 | 否 |
-| 2. 选择 AI 引擎 | DeepSeek（云端，需 API Key）或 Ollama（本地，可自动检测） | 否 |
-| 3. 回复设置 | 前缀、每次处理数、楼中楼、点赞等 | 是 |
-| 4. 安全设置 | 设置访问密码保护（SHA-256） | 是 |
-| 5. 完成 | 配置摘要确认 → 进入仪表盘 | — |
+### 2. 走完首次向导
 
-> 向导完成后，可随时在侧边栏「配置」页面调整所有设置，「设置」页面可修改密码和检测 Ollama。
+首次启动自动弹出向导，整个流程约 2~3 分钟：
 
-### 从 Python 版迁移
+| 步骤 | 你需要做的 | 能否跳过 |
+| --- | --- | --- |
+| 1 登录 B站 | 用 B站 App 扫码，或手动粘贴 Cookie（会先校验） | 否 |
+| 2 选择 AI 引擎 | 填 DeepSeek API Key，或选本地 Ollama（可自动检测） | 否 |
+| 3 回复设置 | 前缀、每轮处理数、楼中楼、是否点赞 | 是 |
+| 4 安全设置 | 设置启动密码 | 是 |
+| 5 完成 | 确认配置摘要，进入仪表盘 | — |
 
-1. 在新手教程首页选择「📂 从旧版迁移」
-2. 选择 Python 版 `BiliCommentBot` 项目文件夹（包含 `config.toml`、`history.json`、`bilibili_cookie.json`、`video_cache.json`）
-3. 一键导入所有配置和历史数据，无需重新扫码
+向导里也可以选「从旧版迁移」，直接指向 Python 版 BiliCommentBot 的项目文件夹，一次性导入 `config.toml`、Cookie、历史与视频缓存，不必重新扫码。
 
-### 本地编译（开发者）
+### 3. 先预览，再放开
 
-**环境要求：**
-- Rust >= 1.75（安装 `rustup`）
-- Node.js >= 18
-- Windows SDK（Visual Studio Build Tools）
-
-```bash
-# 安装依赖
-npm install
-
-# 开发模式（热更新）
-npm run tauri dev
-
-# 生产构建
-npm run tauri build
-# 输出:
-#   MSI 安装包:  src-tauri/target/release/bundle/msi/
-#   NSIS 安装包: src-tauri/target/release/bundle/nsis/
-```
-
-### 发版流程（自动化 CI/CD）
-
-通过 `release.py` 脚本一键发版，自动同步版本号、提交、打 tag 并推送触发 GitHub Action 构建和发布 Release。
-
-```bash
-# 预览模式（不执行任何操作）
-python release.py x.x.x --dry-run
-
-# 正式发版（同步版本号 → git commit → git tag → git push）
-python release.py x.x.x
-```
-
-**自动化流程：**
-1. `release.py` 校验版本号、检查工作区状态
-2. 自动同步更新 `package.json` / `tauri.conf.json` / `Cargo.toml` 中的版本号
-3. 提交 `chore: bump version to x.x.x` 并推送 `vx.x.x` tag
-4. GitHub Action 监听 `v*` tag 自动触发：
-   - 构建 Svelte 前端 + Rust 后端
-   - 生成 `.msi` + NSIS `.exe` 安装包
-   - 按[约定式提交](https://www.conventionalcommits.org/zh-hans/)自动生成 Changelog
-   - 创建 GitHub Release 并上传安装包
-
----
-
-## 项目结构
-
-```
-BiliCommentBot-RS/
-├── src/                    # Svelte 前端
-│   ├── App.svelte          # 主入口 + 路由
-│   ├── main.js
-│   ├── lib/
-│   │   ├── api.js          # Tauri invoke 封装
-│   │   └── stores.js       # Svelte stores 共享状态
-│   ├── components/
-│   │   ├── Sidebar.svelte  # 导航侧边栏
-│   │   └── Toast.svelte    # 通知提示
-│   └── pages/
-│       ├── Dashboard.svelte # 仪表盘
-│       ├── Wizard.svelte    # 新手迁移向导
-│       ├── Login.svelte     # 扫码登录
-│       ├── Config.svelte    # 配置编辑器
-│       ├── Logs.svelte      # 日志查看
-│       ├── History.svelte   # 回复历史
-│       └── Settings.svelte  # 系统设置
-├── src-tauri/              # Rust 后端
-│   ├── src/
-│   │   ├── main.rs         # Tauri 入口 + BotState 初始化 + 启动即运行
-│   │   ├── commands.rs     # Tauri 命令（前端唯一交互面）
-│   │   ├── paths.rs        # 数据目录解析 + 旧数据自动迁移
-│   │   ├── logger.rs       # 文件日志（级别热更新 + 5MB 轮转）
-│   │   ├── single_instance.rs # 单实例保护（文件锁，崩溃自动释放）
-│   │   ├── desktop.rs      # 系统托盘 + 关闭窗口行为 + 退出流程
-│   │   ├── autostart.rs    # 开机自启（注册表 Run 项）
-│   │   ├── bot.rs          # 机器人主循环编排
-│   │   ├── config.rs       # TOML 配置管理
-│   │   ├── cookie.rs       # Cookie 扫码/刷新/验证
-│   │   ├── app_sign.rs     # BiliDroid 签名算法
-│   │   ├── bvid.rs         # BVID ↔ AID 转换
-│   │   ├── http_client.rs  # UA 轮换 + APP 参数
-│   │   ├── rate_limiter.rs # 频率控制 + 重试策略（RetryPolicy）
-│   │   ├── video_fetcher.rs # 视频列表获取
-│   │   ├── comment_fetcher.rs # 评论+楼中楼获取
-│   │   ├── ai.rs           # 统一 AI 调度 / 回退 / 安全门 / 用量
-│   │   ├── prompt.rs       # 提示词构建 / 注入防护 / 相似度
-│   │   ├── deepseek.rs     # DeepSeek API
-│   │   ├── ollama.rs       # Ollama 本地模型
-│   │   ├── openai.rs       # OpenAI 兼容端点
-│   │   ├── reply.rs        # 回复/点赞/粉丝检查
-│   │   └── history.rs      # 历史记录管理（SQLite）
-│   ├── config.example.toml # 配置字段参考（可提交，不含凭证）
-│   ├── .cargo/config.toml  # 开发/测试的数据目录隔离
-│   ├── Cargo.toml
-│   └── tauri.conf.json
-├── .github/workflows/
-│   ├── ci.yml              # push/PR：clippy -D warnings + 测试 + 前端构建
-│   └── release.yml         # tag：构建并发布安装包
-├── package.json
-├── index.html
-└── .gitignore
-```
-
----
-
-## 配置说明
-
-配置文件 `config.toml` 位于**用户数据目录**（见下节），格式**完全兼容** Python 版，可直接迁移。
-完整字段说明与默认值见 [`src-tauri/config.example.toml`](src-tauri/config.example.toml)。
+正式开跑前建议先验证生成质量，本步骤不会发表任何内容。在「配置 → 回复」勾选「预览模式」（即 `[reply] dry_run = true`）并保存，
+或直接改配置文件的对应字段：
 
 ```toml
-[bilibili]
-cookie = ""            # B站 Cookie 或留空扫码
-uid = ""               # 你的 B站 UID（登录后自动填充）
-check_interval = 60    # 检查间隔（秒）
-cookie_refresh_interval = 30   # Cookie 状态检查的最小间隔（分钟）
+[reply]
+dry_run = true
+```
 
-[rate_limit]
-min_request_interval = 2.0     # 最小请求间隔（秒）
-max_retries = 3                # 单个请求失败后的重试次数
-retry_delay = 5                # 重试基础延迟（秒），实际 = retry_delay * 2^n + 抖动
+点仪表盘的「立即检查」，在「日志查看」里会看到每轮抓到的视频数、评论数与生成的回复正文。确认满意后取消预览模式即可。
+
+### 4. 确认它真的在工作
+
+侧边栏底部的状态点变绿并显示「运行中」，日志里按顺序出现这几行即为正常：
+
+```text
+机器人已启动
+获取到 3 个视频
+BV1xxxxxxxxx 获取到 42 条评论（含楼中楼）
+```
+
+没看到新评论时，注意 `check_interval` 默认是 60 秒一轮，且已回复过的评论不会重复回复。
+
+### 5. 自己编译（可选）
+
+| 依赖 | 版本要求 |
+| --- | --- |
+| Rust | 1.89 或更高（`File::try_lock` 需要） |
+| Node.js | 18 或更高 |
+| Visual Studio Build Tools | 需勾选「使用 C++ 的桌面开发」 |
+| WiX Toolset v3 | 仅打包 MSI 时需要 |
+
+```powershell
+npm install
+npm run tauri dev      # 开发模式
+npm run tauri build    # 产出 exe + MSI + NSIS
+```
+
+更完整的构建、测试与发版流程见 [开发与发版](docs/development.md)。
+
+---
+
+## 配置
+
+配置文件是 TOML，位于用户数据目录（Windows 为 `%APPDATA%\BiliCommentBot-RS\config.toml`）；日常调整直接用界面「配置编辑」页面即可，保存即生效。
+
+最小可用配置：
+
+```toml
+[ai]
+provider = "deepseek"
 
 [deepseek]
-api_key = "sk-xxx"     # DeepSeek API 密钥
+api_key = "sk-xxxxxxxx"
 model = "deepseek-flash"
-max_tokens = 800       # 单次回复的最大 token 数
-temperature = 0.7      # 思考模式下会被忽略，见下方说明
-
-[ollama]
-base_url = "http://127.0.0.1:11434"
-model = "qwen2.5:7b"
-system_prompt = ""     # 留空则沿用 [deepseek].system_prompt
-max_tokens = 200
-temperature = 0.7
-num_ctx = 8192         # Ollama 上下文窗口（提示词较长时调大）
-
-[openai]
-base_url = "https://api.openai.com/v1"  # 需带版本前缀
-api_key = ""                            # 本地服务可留空
-model = ""                              # 留空视为未配置
-max_tokens = 800
-temperature = 0.7
-system_prompt = ""                      # 留空则沿用 [deepseek].system_prompt
-json_mode = true                        # 端点不支持 response_format 时改为 false
-token_param = "max_tokens"              # 或 max_completion_tokens（o 系列）
-reasoning_effort = ""                   # low / medium / high，留空不发送
 
 [reply]
-enabled = true         # 自动回复总开关（关闭后只抓取不回复）
-prefix = ""            # 回复前缀
-max_process = 10       # 每轮最多回复多少条（跨所有视频累计）
-reply_delay = 2        # 回复成功后的间隔（秒）
-chained_reply_enabled = true
-max_reply_depth = 3    # 楼中楼递归层级（与 Python 版语义一致）
-context_comments_count = 0  # 同视频其他评论条数（0=不附带）
-thread_context_max = 6      # 楼中楼向上追溯的父评论层数（0=不附带）
-style_examples_count = 2    # 历史回复风格示例条数（0=关闭）
-dedupe_threshold = 0.82     # 与近期回复的相似度阈值（0=关闭去重）
-
-# AI 安全门（[reply.ai_guard]）：要求模型输出结构化 JSON 决策
-# enabled / skip_spam / skip_toxic / skip_sensitive / skip_meaningless
-# min_confidence / review_low_confidence / store_skips
-# 默认开启；跳过的评论会记录原因，下一轮不再调用 AI
-
-# 关键词过滤（[reply.keyword_filter]）
-# 启用后，评论内容命中黑名单则跳过；白名单非空时需匹配白名单才回复
-# mode: any（任一匹配）/ all（全部匹配）；match_case: 是否区分大小写
-
-# 评论长度过滤（[reply.length_filter]）
-# min_length / max_length，0 表示不限制（按 UTF-8 字符数计数）
-
-# 用户过滤（[reply.user_filter]）
-# whitelist / blacklist 为逗号分隔的 UID 列表
-
-[ai]
-provider = "deepseek"  # "deepseek" / "ollama" / "openai"
-fallback = "none"      # 主 provider 失败后回退：none / deepseek / ollama / openai
-request_timeout_secs = 45  # DeepSeek / OpenAI 兼容请求超时；Ollama 用自身 timeout_secs
-daily_token_budget = 0     # 每日 token 预算（0=不限制）
-input_price_per_million = 0.0   # 元 / 百万 token，用于估算费用
-output_price_per_million = 0.0
-
-[logging]
-level = "INFO"         # ERROR / WARN / INFO / DEBUG / TRACE
-file = "logs/bot.log"  # 相对路径基于数据目录；超过 5MB 自动轮转为 .1
-console = true         # 是否同时输出到标准输出
-
-[app]
-autostart = false      # 开机自启（Windows 注册表 Run 项，开机后静默进入托盘）
-auto_start_bot = true  # 启动时配置完整就自动开始运行机器人
-close_action = "ask"   # 关闭主窗口时：ask（每次询问）/ tray（最小化到托盘）/ exit（直接退出）
+enabled = true
 ```
 
-> **提示**：`[cache]` 段（HTTP 响应缓存）在 Rust 版中**未实现**，仅为兼容旧配置保留解析，
-> 界面也不再展示；`reply.only_new` 同样不产生行为（去重始终生效）。手改配置时写入的
-> 未知字段会被原样保留（`RawConfig` 的 `extra` 兜底）。
+常用段落一览：
+
+| 段落 | 管什么 | 文档 |
+| --- | --- | --- |
+| `[bilibili]` | 登录状态、检查间隔、抓取页数上限 | [配置参考](docs/configuration.md#bilibili) |
+| `[ai]` `[deepseek]` `[ollama]` `[openai]` | 用哪个引擎、回退顺序、超时与预算 | [AI 引擎](docs/ai-providers.md) |
+| `[reply]` 及子表 | 总开关、前缀、上限、楼中楼、过滤、安全门 | [配置参考](docs/configuration.md#reply) |
+| `[rate_limit]` | 请求间隔、重试次数与退避基数 | [配置参考](docs/configuration.md#rate_limit) |
+| `[logging]` `[auth]` `[app]` | 日志、启动密码、托盘与自启 | [配置参考](docs/configuration.md#logging) |
+
+带注释的完整字段说明见 [`src-tauri/config.example.toml`](src-tauri/config.example.toml)，它只是参考文件，程序不会读取它。
 
 ---
 
-## 数据目录与备份
+## 数据与备份
 
-所有运行时数据都在同一个目录，**不在程序安装目录、也不在当前工作目录**：
+所有运行时数据集中在一个目录，备份就是复制这个目录：
 
-| 平台 | 路径 |
-|------|------|
-| Windows | `%APPDATA%\BiliCommentBot-RS`（即 `C:\Users\<你>\AppData\Roaming\BiliCommentBot-RS`） |
-| 其它 | 可执行文件同级的 `BiliCommentBot-RS/` |
+| 文件 | 内容 |
+| --- | --- |
+| `config.toml` | 全部配置，含 Cookie 与 API Key |
+| `bilibili_cookie.json` | 扫码登录的会话凭证 |
+| `history.db` | 回复历史、去重依据、AI 跳过记录、每日用量（SQLite） |
+| `video_cache.json` | 投稿视频列表缓存 |
+| `logs\bot.log` | 运行日志，5MB 轮转 |
 
-可用环境变量 `BILICOMMENTBOT_DATA_DIR` 覆盖（开发模式下已指向 `src-tauri/target/dev-data`，
-免得数据混进源码目录）。
+「系统设置 → 清空所有数据」会先列出清单再要求输入确认文字，只处理数据目录内的已知文件并移入回收站；卸载程序**不会**删除这个目录。目录解析规则、迁移与多实例用法见 [数据与备份](docs/data-and-backup.md)。
 
+> [!IMPORTANT]
+> 历史版本曾把含 B站会话 Cookie 与 API Key 的 `config.toml` 提交进公开仓库（已从版本控制与历史中移除）。**如果你曾 clone 过该仓库，必须吊销当时泄露的 B站 会话与 API Key**——删除文件并不能挽回已泄露的凭证。
+
+---
+
+## 工作方式
+
+```mermaid
+flowchart TD
+    T[定时器: check_interval] --> V[拉取投稿视频列表]
+    V --> C[拉取评论与楼中楼]
+    C --> F{过滤规则}
+    F -- 命中关键词/长度/UID --> X[跳过并记日志]
+    F -- 通过 --> S{AI 安全门}
+    S -- 广告/引战/敏感/无意义 --> Y[写入跳过记录, 下轮不再调用]
+    S -- 可回复 --> G[相似度去重]
+    G -- 与近期回复过于相似 --> R[重写一次]
+    G -- 通过 --> P[发表回复 / 可选点赞]
+    R --> P
+    P --> DB[(history.db: 历史 / 用量)]
 ```
-%APPDATA%\BiliCommentBot-RS\
-├── config.toml            # 配置（含 Cookie 与 API Key）
-├── bilibili_cookie.json   # 登录凭证
-├── history.db             # 回复历史 / 去重依据 / AI 用量 / 跳过记录（SQLite）
-├── video_cache.json       # 视频列表缓存
-├── app.lock               # 单实例锁
-└── logs\bot.log           # 日志（轮转文件为 bot.log.1）
+
+关键取舍：
+
+- **本地优先**：不做云端账号体系，不收集任何遥测；评论是否离开本机，取决于你选的引擎。
+- **失败可见**：登录失效、连续失败、预算耗尽都会推到界面横幅，而不是只在日志里留一行。
+- **重试有上限**：所有 B站 请求与 AI 调用共用一个 `RetryPolicy`，限流码 `-509`、`-412`、`-799`、`412`、`10403` 都按指数退避处理，并遵守 `Retry-After`。
+
+### 与 Python 版的关系
+
+本仓库是 [BiliCommentBot（Python Web UI 版）](https://github.com/Janson20/BiliCommentBot) 的完整移植，配置文件格式保持一致，可从向导直接迁移。
+
+| 维度 | Python Web UI 版 | Rust Tauri 版 |
+| --- | --- | --- |
+| 启动方式 | `python main.py` 后开浏览器 | 双击 exe，系统托盘常驻 |
+| 安装包 | 需 Python 环境 / Docker | 2.3 MB（NSIS）/ 3.2 MB（MSI） |
+| 后端运行时 | Python 解释器 | 无，静态编译进单个 exe |
+| 新增能力 | — | 配置向导、Ollama 本地模型、OpenAI 兼容端点、AI 安全门、用量预算、托盘与开机自启 |
+
+---
+
+## 文档
+
+| 从这里开始 | 你会找到什么 |
+| --- | --- |
+| [配置参考](docs/configuration.md) | 每个配置段、字段、默认值与语义，含旧配置兼容说明 |
+| [AI 引擎与安全策略](docs/ai-providers.md) | 三家引擎差异与选型、回退机制、安全门字段、提示注入防护、去重算法、用量预算 |
+| [数据与备份](docs/data-and-backup.md) | 数据目录解析顺序、文件清单、备份迁移、升级与清理、安全须知 |
+| [开发与发版](docs/development.md) | 环境要求、目录结构、测试与 clippy、`release.py` 发版、CI 工作流 |
+| [常见问题与排查](docs/troubleshooting.md) | 不回复、登录失效、限流、Ollama 连不上、历史库损坏等按现象排查 |
+| [CHANGELOG.md](CHANGELOG.md) | 未发版改动；已发布版本见 [Releases](https://github.com/Janson20/BiliCommentBot-Rust/releases) |
+| [config.example.toml](src-tauri/config.example.toml) | 带注释的完整配置参考，不含任何凭证 |
+
+---
+
+## 常见问题
+
+**会不会把评论发到不该去的地方？**
+取决于你选的引擎：Ollama 全程在本机，评论不离开电脑；DeepSeek 与 OpenAI 兼容端点会把评论正文与上下文发到对应服务商。项目本身没有任何遥测与云端账号。
+
+**会不会在我不在的时候乱回复？**
+建议第一次先把 `dry_run` 设成 `true` 观察一轮。正式运行时仍有三道闸：过滤规则、AI 安全门、`max_process` 每轮上限；随时可从托盘菜单停止。
+
+**API Key 与 Cookie 存在哪？安全吗？**
+存在本机 `%APPDATA%\BiliCommentBot-RS\config.toml`，明文。共用电脑请启用启动密码——它只挡界面，不加密磁盘文件。详见[数据与备份](docs/data-and-backup.md#安全须知)。
+
+**开机自启后机器人会自动开始吗？**
+会。配置完整（已登录 + 已配好 AI）且 `[app] auto_start_bot = true`（默认）时，启动后自动进入运行状态，窗口静默留在托盘。
+
+**支持 Windows 以外的系统吗？**
+目前只在 Windows 10/11 x64 上构建与测试。代码层面路径解析、托盘都有非 Windows 分支，但开机自启只实现了 Windows 注册表，其他平台需要自行处理。
+
+**回复质量不满意怎么办？**
+先改 `system_prompt`（决定人设与语气），再调 `temperature`（DeepSeek 需先关闭思考模式才生效），必要时打开 `[reply] style_examples_count` 让它模仿你的历史回复。细节见 [AI 引擎](docs/ai-providers.md)。
+
+更多按现象排查的条目见 [常见问题与排查](docs/troubleshooting.md)。
+
+---
+
+## 开发与贡献
+
+```powershell
+npm install
+npm run build          # 先生成 dist/，Rust 编译期内嵌前端产物
+cd src-tauri
+cargo clippy --all-targets -- -D warnings
+cargo test             # 当前 120 个单元测试
 ```
 
-**备份**就是复制上面这些文件；**迁移到新机器**把整个目录拷过去即可。
+- 提交遵循[约定式提交](https://www.conventionalcommits.org/zh-hans/)，说明用中文（`feat:` / `fix(scope):` / `docs:` 等），Release 说明由 CI 自动生成。
+- 提 PR 前请跑通 `cargo clippy --all-targets -- -D warnings` 与 `cargo test`；涉及界面的改动请附上前后截图。
+- 不要提交 `config.toml`、`bilibili_cookie.json`、`history.db`、`video_cache.json`、`logs/` 等运行时文件，CI 会检查并直接失败。
+- 测试与开发模式的数据落在 `src-tauri/target/dev-data`，不会碰你正在用的正式数据。
 
-> ⚠️ **不要把这些文件提交到 git**：真实 `config.toml` 里含有 B站 会话 Cookie 与
-> DeepSeek API Key，泄露即等于账号被接管。仓库的 `.gitignore` 已覆盖这些文件名，
-> CI 也会校验它们没有被跟踪。
-
-### 从旧版本升级
-
-旧版本把数据放在程序的工作目录（开发模式下是 `src-tauri/`，安装后是安装目录）。
-新版本首次启动时会**自动把旧文件搬进数据目录**（只在目标不存在时迁移，不覆盖），
-无需手动操作。历史 JSON 也会被继续自动迁移进 SQLite。
+完整的目录结构、模块职责与发版流程见 [开发与发版](docs/development.md)。
 
 ---
 
-## 卸载
+## 许可证与免责声明
 
-卸载程序**不会**删除 `%APPDATA%\BiliCommentBot-RS`（这是刻意的，避免误删历史）。
-想彻底清理，先在应用内用「设置 → 清空所有数据」，或卸载后手动删除该目录。
+本项目以 [MIT 许可证](LICENSE) 发布。
 
----
-
-## AI 提供商
-
-| 特性 | DeepSeek | Ollama | OpenAI 兼容端点 |
-|------|----------|--------|-----------------|
-| 部署方式 | 云端 API | 本地运行 | 云端或本地 |
-| 隐私性 | 评论发送到云端 | 完全本地 | 取决于端点 |
-| 速度 | 取决于网络 | 取决于硬件 | 取决于端点 |
-| 费用 | API 调用计费 | 免费 | 取决于端点 |
-| 接入方式 | 官方 `/chat/completions` | 原生 `/api/chat` | 标准 `/chat/completions` |
-| 切换方式 | `[ai] provider = "deepseek"` | `"ollama"` | `"openai"` |
-
-### OpenAI 兼容端点
-
-「配置 → OpenAI兼容」支持任何实现标准 `/chat/completions` 与 `/models` 的服务：
-
-- 云端网关：OpenAI、OpenRouter、SiliconFlow、Moonshot、智谱等；
-- 本地服务：LM Studio、vLLM、llama.cpp server 等（API Key 可留空）。
-
-`base_url` 需要包含版本前缀，例如 `https://api.openai.com/v1`、
-`http://127.0.0.1:1234/v1`。页面上的「获取模型列表」会请求 `{base_url}/models`，
-点击模型名即可填入。
-
-部分推理模型要求 `max_completion_tokens` 而不是 `max_tokens`，可在
-「Token 上限字段」中切换；`reasoning_effort` 可填 `low` / `medium` / `high`，
-留空则不发送。设置推理强度后会省略 `temperature`，以兼容不接受自定义温度的推理模型。
-
-### 回退、安全门与用量
-
-- **自动回退**：主 provider 按 `[rate_limit]` 重试后仍失败时，会按
-  `[ai] fallback` 尝试备用 provider 一次；日志与界面会标明本次是否走了回退。
-- **AI 安全门**（默认开启）：每次生成要求模型返回
-  `{action, reason, risk, confidence, reply}`。广告/引流、辱骂/引战、敏感话题、
-  无意义灌水会被跳过；低于 `min_confidence` 的判断不生效，并可按配置追加一次复核。
-  被跳过的评论会写入 `ignored_comments` 表，在「回复记录 → AI 跳过记录」中可见，
-  下一轮不会重复调用 AI。评论内容会用 `<comment>` 边界包裹并清洗标签，
-  系统提示词明确声明其为不可信数据，以降低提示注入风险。
-- **用量与预算**：输入/输出 token 会落库到 `ai_usage_daily` 表，仪表盘显示今日调用量、
-  token、跳过数、失败数与估算费用（需在「配置 → AI」填写单价）。
-  `daily_token_budget` 超限后当天不再调用 AI，并推送一次提醒横幅。
-
-### DeepSeek 模型与思考模式
-
-- **模型名**：默认 `deepseek-flash`。2026-09-10 官方发布 V4.1 Flash 后，上一代的
-  `deepseek-v4-flash` 已退役（旧名仍会被转发到 V4.1 Flash，但建议改用新名）。
-  `base_url` 保持 `https://api.deepseek.com`。
-- **思考模式**：新模型**默认开启**思考模式（effort = `high`），模型会先输出一段思维链
-  再给出正式回复。官方文档明确说明思考模式下 `temperature` **会被静默忽略**
-  （设置它不报错，但也不生效），思维链还会占用输出预算并明显拉长响应时间。
-  对评论自动回复这种场景并不划算，因此本项目：
-  - 新增 `[deepseek] thinking` 开关，**默认 `false`（关闭思考模式）**，
-    请求体里会显式带上 `{"thinking": {"type": "disabled"}}`，不依赖服务端默认值；
-  - 关闭后 `temperature` 才会真正生效，回复更快、输出预算也不会被思维链占用。
-  - 如果你的评论里经常需要「理解上下文/讲道理」式的长回复，可以把它改成 `true` 试试。
-
----
-
-## 与 Python 版对比
-
-| 特性 | Python Web UI 版 | Rust Tauri 版 |
-|------|-----------------|---------------|
-| 启动方式 | `python main.py` → 浏览器 | 双击 EXE |
-| 包体大小 | ~50MB (Docker) | **< 8MB** (.msi) |
-| 内存占用 | ~50-100MB | **~25-40MB** |
-| 启动速度 | 2-5s | < 1s |
-| 新增功能 | — | 新手教程向导、Ollama 支持、OpenAI 兼容端点、AI 安全门、用量预算 |
-
----
-
-## 更新记录
-
-- **AI 能力升级（2026-11）**
-  - 新增 **OpenAI 兼容 provider**：可接 OpenAI、OpenRouter、SiliconFlow、LM Studio、vLLM 等标准端点；支持 `max_tokens` / `max_completion_tokens` 切换与 `reasoning_effort`，不绑定具体厂商或模型名。
-  - 新增 **自动回退**：主 provider 重试后仍失败时按 `[ai] fallback` 切换备用引擎；新增「保存并测试连接」与「获取模型列表」。
-  - 新增 **AI 安全门**：单次结构化 JSON 决策（action / risk / confidence / reply），广告、引战、敏感、无意义评论直接跳过；低置信度可按配置复核一次；跳过记录落库并在「回复记录 → AI 跳过记录」中展示，避免每轮重复调用 AI。
-  - 新增 **提示注入防护**：视频标题、简介、评论、历史回复都用 `<video>` / `<thread>` / `<comment>` 等边界包裹并清洗标签，系统提示词明确声明这些是不可信数据；评论正文截断到 2000 字符。
-  - 新增 **上下文质量**：楼中楼按根评论到父评论的链路组织；从历史回复取少量风格示例；新回复与近期回复相似度超过阈值时重写一次。
-  - 新增 **AI 用量与预算**：解析 DeepSeek / OpenAI / Ollama 的 token 用量并落库，仪表盘显示今日调用量、token、跳过数、失败数与估算费用；`[ai] daily_token_budget` 超限后当天暂停 AI 并推送提醒。
-  - 配置向后兼容：旧 `config.toml` 无需修改即可启动；新字段都有默认值，缺失时按默认值解析。
-- **新增异常提醒横幅**：B站登录失效、Cookie 缺少 `bili_jct`、连续请求失败（默认 5 次）等问题会通过新的 `alert` 事件推到界面常驻横幅，同时写入日志。此前这些情况只体现为日志里的一行 ERROR，机器人静默失败一整晚也不会有人发现。
-- **托盘菜单可直接控制机器人**：新增「启动机器人 / 停止机器人 / 立即检查」，配合开机自启静默进托盘的场景，不必再打开窗口点按钮。
-- **收窄前端权限**：`tauri.conf.json` 的 allowlist 去掉了未使用的 `fs`（此前是 `**` 全盘读写）、`path`、`process`（可重启/退出进程）、`clipboard`、`protocol`；`dialog` 由 `all` 收窄为 `open`，并同步精简 `Cargo.toml` 里的 tauri features。前端只用到 `invoke` / `event` / `dialog.open`，其余都属于多余的攻击面。
-- **手改配置不再丢字段**：`RawConfig` 增加未知字段兜底（`#[serde(flatten)]`），手写进 `config.toml` 的自定义 section / 字段在界面保存后不会被静默抹掉（Python 版的行为）。
-- **回复长度主动截断**：超过 B站 评论上限（1000 字符）的 AI 回复会被截断并记录警告，而不是提交后被服务端拒绝。
-- **🔐 安全修复：数据不再写入工作目录**（重要）
-  - `config.toml`、`bilibili_cookie.json`、`history.db`、`video_cache.json`、`logs/` 统一改到用户数据目录（`%APPDATA%\BiliCommentBot-RS`）。此前它们写在进程的当前工作目录，而快捷方式/注册表自启的 CWD 并不可控，既可能读到另一份配置，也可能因为安装目录无写权限而保存失败。
-  - 直接后果是旧版把含 Cookie 与 API Key 的 `config.toml` 写进了 `src-tauri/`，并被提交到公开仓库。现已从版本控制移除、`.gitignore` 改为不带根锚定的匹配、并新增 CI 校验；**你仍然必须吊销当时泄露的 B站 会话与 API Key**。
-  - 旧数据会在首次启动时自动迁移到新位置；`history.db` 打不开时不再 panic，而是禁用启动机器人（避免重复回复）并给出提示。
-- **新增日志落盘**：`[logging]` 现在真正生效（级别 / 文件 / 控制台，支持热更新），超过 5MB 自动轮转为 `bot.log.1`。此前只用 `env_logger` 写 stderr，而正式版 `windows_subsystem = "windows"` 没有控制台，等于**日志被全部丢弃**、事后无法排查。
-- **补上重试机制**：`rate_limit.max_retries` / `retry_delay` 由「只存不读」变为真实生效 —— 新增 `RetryPolicy`，所有 B站 请求与 DeepSeek/Ollama 调用都会按指数退避重试，并遵守 `Retry-After`；限流判定补齐了 `+412` 并覆盖全部接口（此前只在视频列表处判断一次）。
-- **修复「启用自动回复」总开关**：此前后端从未读取 `reply.enabled`，用户关掉开关后机器人照样公开发布评论。
-- **修复点赞用户视频**：`like_video` / `get_user_latest_video` / `check_is_follower` 现在会带上会话 Cookie（此前是未登录请求，必然失败）；「仅点赞粉丝视频」的判断方向也被纠正（此前把两个 UID 传反，问的是"我有没有关注对方"），未配置 UID 时按 Python 版语义跳过而不是照点。
-- **「清空所有数据」不再清空程序目录**：改为只处理数据目录内的已知文件，并且**先把清单展示在确认框里**；没有可清理文件时不再谎称"应用即将退出"。
-- **Cookie 手动登录更安全**：改为**先校验再保存**，校验失败会完整回滚到原有凭证；命令同时返回校验结果，界面不再重复请求一次验证。
-- **修复嵌套回复的目标**：楼中楼的 `parent` 现在指向**被回复的那条评论**（此前指向根评论，回复挂错了位置）；评论列表改为「主评论在前、子评论在后」并加入跨页去重，`max_reply_depth` 的层级也与 Python 版对齐。
-- **`max_process` 语义对齐**：改为**每轮跨所有视频累计**的上限（此前每个视频各算一份，有 N 个视频时可能发出 N 倍回复）。
-- **`only_bvid` 变回「目标」而非「过滤器」**：指定 BVID 时直接只处理该视频，不再需要抓取整个投稿列表，因此也不再要求配置 `uid`。
-- **上线即可用**：`[app] auto_start_bot`（默认开启）让配置完整的用户在启动时自动开始工作 —— 此前「开机自启」只会拉起一个待在托盘里不干活的图标。
-- **新增单实例保护**：使用数据目录下的文件锁（进程退出/崩溃由系统自动释放），第二次启动会提示并退出，避免两个机器人抢同一份历史库与 Cookie。
-- **Ollama 支持完整配置**：新增 `system_prompt` / `max_tokens` / `temperature`（提示词留空则沿用 `[deepseek].system_prompt`）。此前本地模型路径硬编码了提示词与参数，用户在界面上改的人设完全不生效。
-- **修正失效开关**：从界面移除未实现的 HTTP 响应缓存（`cache.enabled` / `cache.expire_time`）与始终惰性的 `reply.only_new`，避免"界面有开关但后端不读"。
-- **新增 CI**：push / PR 触发 `cargo clippy -- -D warnings` + `cargo test` + 前端构建，并校验运行时数据文件没有被纳入版本控制（此前只有 tag 触发的 release 工作流）。
-- **前端首启体验修复**：向导第 4 步的密码此前**从未真正保存**却在摘要里显示「已设置」（现在会保存并校验，失败不前进）；二维码过期后无法重新生成（现在任何状态下都能重新生成，且不会留下重复的轮询计时器）；「清除历史」此前一键即删（现在与「清空所有数据」一样需要输入确认词）；锁屏输错密码此前没有任何反馈、仪表盘操作失败也只是写进 console（现在都有提示）；日志级别筛选的 `WARNING` 与后端实际输出的 `WARN` 对不上导致该筛选项永远为空（已修正并补上 `PREVIEW`）；视频列表刷新按钮此前点了没反应（现在会展示列表）。
-- **其他**：移除 4 个未使用的依赖（`toml_edit` / `thiserror` / `url` / `uuid`）；新增 `[profile.release]`（LTO / strip / `opt-level="s"`）以缩小安装包；顺带清理了全部 clippy 警告，单元测试从 19 个增加到 73 个。
-
-- **新增系统托盘与开机自启**：新增 `desktop.rs`（托盘图标 + 菜单「显示主窗口 / 退出程序」，左键单击托盘图标恢复窗口）与 `autostart.rs`（通过 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 实现开机自启，无需管理员权限）。
-  - 关闭主窗口时按 `[app] close_action` 处理：`ask`（默认，弹出系统原生对话框选择「最小化到托盘」/「退出程序」）、`tray`（直接隐藏到托盘）、`exit`（直接退出）。隐藏到托盘时机器人继续在后台运行，只有「退出程序」才结束进程。
-  - 开机自启写入的命令行带 `--minimized` 参数，开机后静默启动到托盘、不弹出窗口（`tauri.conf.json` 中窗口改为 `visible: false`，由启动逻辑决定是否显示，避免闪窗）。
-  - 「系统设置 → 启动与窗口」新增开关与下拉选项，可随时修改并立即写入注册表 / `config.toml`。
-- **新增「立即检查」**：仪表盘新增按钮，机器人运行时可手动触发立即开始下一轮评论扫描，无需等待检查间隔（`trigger_manual_check` 命令此前为空壳，现已真正生效）。
-- **密码保护生效**：启用访问密码后，应用启动时弹出锁屏验证（此前密码可设置但从不校验，现已实际拦截，`verify_password` 命令接入启动流程）。
-- **启动状态同步**：启动时主动拉取机器人运行状态，修复事件未到达时仪表盘显示陈旧"已停止"的问题（`get_bot_status` 接入启动流程）。
-- **死代码清理**：移除从未采用的 `HttpClient` 抽象层、未被调用的 `decompress` 解压模块（及 `flate2` 依赖）、冗余的 `CookieManager::new` 构造器与 `BotEvent::History` 事件变体；`is_valid_bvid` 复用进 `bvid_to_aid` 输入校验；删除前端从未调用的 `getHistory` / `getHistoryGrouped` 包装函数。
-- **新增评论过滤器**：从 Python 版同步移植关键词黑白名单、评论长度、用户 UID 黑白名单三重过滤。可在「配置 → 回复」标签页分别开关，命中过滤规则的评论将被跳过，不进入 AI 生成与回复流程。
-- **修复回复评论失败**：回复/点赞请求未携带会话 Cookie（`SESSDATA`），导致 B站判定未登录而拒绝。现已将完整 Cookie 头及 `Origin`/`Referer` 一并附加到 Web API 请求，确保鉴权通过。
-- **修复配置编辑不能立即生效**：`save_config` 现即时写入运行时配置（`bot_state.config`），使 `get_video_list`、`check_ollama_availability` 等命令立即返回新值；主循环排空所有待处理更新并只应用最新一条，且 `check_interval` 等待可被配置更新提前打断，新配置无需等到下一轮才生效。
-
----
-
-## License
-
-MIT
+使用的是 B站 的公开 Web/APP 接口，未获得官方授权；接口可能随时变更，导致功能失效。使用本工具造成的一切后果（包括但不限于账号被限制、评论被删除）由使用者自行承担。请合理设置请求间隔与每轮上限，不要用它刷评论或进行任何形式的骚扰。

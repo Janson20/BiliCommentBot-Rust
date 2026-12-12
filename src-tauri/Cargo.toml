@@ -42,7 +42,7 @@ winreg = "0.52"
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
 
-# 发行版优化：体积与启动时间（README 主打「< 8MB 安装包」）
+# 发行版优化：体积与启动时间（实测安装包 NSIS 2.3MB / MSI 3.2MB）
 [profile.release]
 lto = true
 codegen-units = 1
