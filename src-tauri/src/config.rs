@@ -274,6 +274,92 @@ impl Default for AiGuardConfig {
     }
 }
 
+/// 常客记忆配置（`[reply.memory]`）。
+///
+/// 把与同一位用户最近的「他留言 / 你回复」注入提示词，让回复能接上前文。
+/// 只读本地历史库、不额外调用模型，所以默认开启。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MemoryConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// 注入最近多少条往来（0=不注入）
+    #[serde(default = "default_memory_count")]
+    pub count: u32,
+    /// 每条评论 / 回复各自截断的字符数，控制上下文体积
+    #[serde(default = "default_memory_max_chars")]
+    pub max_chars: u32,
+}
+
+impl Default for MemoryConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            count: default_memory_count(),
+            max_chars: default_memory_max_chars(),
+        }
+    }
+}
+
+/// 回复自检配置（`[reply.self_check]`）。
+///
+/// 发表前让模型以审稿人身份给回复打 0~100 分，低于阈值时直接采用它给出的
+/// 改写版本。每次生成会多消耗一次调用，因此默认关闭。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SelfCheckConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    /// 低于该分数才采用改写版本（0~100）
+    #[serde(default = "default_self_check_min_score")]
+    pub min_score: u32,
+}
+
+impl Default for SelfCheckConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            min_score: default_self_check_min_score(),
+        }
+    }
+}
+
+/// 语义去重配置（`[ai.embedding]`）。
+///
+/// 用 embedding 余弦相似度判断「新回复是不是又在说同一句话」，比字符二元组
+/// 更能识别换了说法的重复。留空 `base_url` 时按当前 provider 推断端点；
+/// 任何一步失败都会自动退回字符相似度，不影响正常回复。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EmbeddingConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    /// OpenAI 兼容的 `/embeddings` 根地址；留空则按当前 provider 推断
+    #[serde(default)]
+    pub base_url: String,
+    /// 独立 API Key；留空则用当前 provider 的 Key
+    #[serde(default)]
+    pub api_key: String,
+    #[serde(default = "default_embedding_model")]
+    pub model: String,
+    /// 余弦相似度阈值（0~1，越大越宽松）。语义相似度天然比字符相似度高
+    #[serde(default = "default_embedding_threshold")]
+    pub threshold: f64,
+    /// 参与比对的历史回复条数
+    #[serde(default = "default_embedding_candidates")]
+    pub candidates: u32,
+}
+
+impl Default for EmbeddingConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            base_url: String::new(),
+            api_key: String::new(),
+            model: default_embedding_model(),
+            threshold: default_embedding_threshold(),
+            candidates: default_embedding_candidates(),
+        }
+    }
+}
+
 /// 关键词过滤配置
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct KeywordFilterConfig {
@@ -366,6 +452,12 @@ pub struct ReplyConfig {
     pub dry_run: bool,
     #[serde(default)]
     pub ai_guard: AiGuardConfig,
+    /// 常客记忆：把与同一用户的最近往来注入提示词
+    #[serde(default)]
+    pub memory: MemoryConfig,
+    /// 回复自检：发表前打分，低于阈值采用改写版本
+    #[serde(default)]
+    pub self_check: SelfCheckConfig,
     #[serde(default)]
     pub keyword_filter: KeywordFilterConfig,
     #[serde(default)]
@@ -394,6 +486,8 @@ impl Default for ReplyConfig {
             max_reply_depth: default_max_reply_depth(),
             dry_run: false,
             ai_guard: AiGuardConfig::default(),
+            memory: MemoryConfig::default(),
+            self_check: SelfCheckConfig::default(),
             keyword_filter: KeywordFilterConfig::default(),
             length_filter: LengthFilterConfig::default(),
             user_filter: UserFilterConfig::default(),
@@ -494,6 +588,9 @@ pub struct AiConfig {
     /// 输出 token 单价（元 / 百万 token，0=不估算费用）
     #[serde(default)]
     pub output_price_per_million: f64,
+    /// 语义去重用的 embedding 端点
+    #[serde(default)]
+    pub embedding: EmbeddingConfig,
 }
 
 impl Default for AiConfig {
@@ -505,6 +602,7 @@ impl Default for AiConfig {
             daily_token_budget: 0,
             input_price_per_million: 0.0,
             output_price_per_million: 0.0,
+            embedding: EmbeddingConfig::default(),
         }
     }
 }
@@ -669,6 +767,12 @@ fn default_openai_base_url() -> String { "https://api.openai.com/v1".into() }
 fn default_openai_token_param() -> String { "max_tokens".into() }
 fn default_ai_request_timeout() -> u64 { 45 }
 fn default_guard_confidence() -> f64 { 0.6 }
+fn default_memory_count() -> u32 { 3 }
+fn default_memory_max_chars() -> u32 { 100 }
+fn default_self_check_min_score() -> u32 { 70 }
+fn default_embedding_model() -> String { "text-embedding-3-small".into() }
+fn default_embedding_threshold() -> f64 { 0.87 }
+fn default_embedding_candidates() -> u32 { 24 }
 fn default_thread_context_max() -> u32 { 6 }
 fn default_style_examples() -> u32 { 2 }
 fn default_dedupe_threshold() -> f64 { 0.82 }
@@ -976,6 +1080,41 @@ prefix = "hi"
         assert!(parsed.reply.ai_guard.enabled);
         assert_eq!(parsed.reply.prefix, "hi");
         assert!(parsed.is_ai_configured());
+    }
+
+    /// 新增的记忆 / 自检 / embedding 段缺失时按默认值解析（旧配置无感升级）
+    #[test]
+    fn test_legacy_config_gets_new_ai_defaults() {
+        let legacy = "[deepseek]\napi_key = \"sk-x\"\n";
+        let parsed: RawConfig = toml::from_str(legacy).unwrap();
+        assert!(parsed.reply.memory.enabled, "常客记忆默认开启");
+        assert_eq!(parsed.reply.memory.count, 3);
+        assert_eq!(parsed.reply.memory.max_chars, 100);
+        assert!(!parsed.reply.self_check.enabled, "自检默认关闭（多一次调用）");
+        assert_eq!(parsed.reply.self_check.min_score, 70);
+        assert!(!parsed.ai.embedding.enabled, "语义去重默认关闭（需要端点）");
+        assert_eq!(parsed.ai.embedding.model, "text-embedding-3-small");
+        assert!((parsed.ai.embedding.threshold - 0.87).abs() < f64::EPSILON);
+        assert_eq!(parsed.ai.embedding.candidates, 24);
+    }
+
+    /// 新段落必须能往返序列化，界面保存时不能丢
+    #[test]
+    fn test_new_ai_sections_roundtrip() {
+        let mut cfg = RawConfig::default();
+        cfg.reply.memory.count = 5;
+        cfg.reply.self_check.enabled = true;
+        cfg.ai.embedding.enabled = true;
+        cfg.ai.embedding.model = "bge-m3".into();
+        let text = toml::to_string_pretty(&cfg).unwrap();
+        assert!(text.contains("[reply.memory]"), "写出内容:\n{}", text);
+        assert!(text.contains("[reply.self_check]"), "写出内容:\n{}", text);
+        assert!(text.contains("[ai.embedding]"), "写出内容:\n{}", text);
+
+        let parsed: RawConfig = toml::from_str(&text).unwrap();
+        assert_eq!(parsed.reply.memory.count, 5);
+        assert!(parsed.reply.self_check.enabled);
+        assert_eq!(parsed.ai.embedding.model, "bge-m3");
     }
 
     /// OpenAI 兼容 provider 的往返序列化与「是否已配置」判断

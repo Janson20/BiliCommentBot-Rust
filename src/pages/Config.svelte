@@ -5,6 +5,7 @@
     saveConfig,
     testAiConnection,
     listAiModels,
+    previewAiReply,
   } from "../lib/api.js";
   import { config as cfgStore, showToast } from "../lib/stores.js";
 
@@ -19,6 +20,13 @@
   let modelList = [];
   let modelProvider = "";
 
+  // 试跑：结果只用于验证提示词与安全门，不发表、不写历史
+  let playText = "";
+  let playUid = "";
+  let playing = false;
+  let playResult = null;
+  let playError = "";
+
   onMount(async () => {
     try {
       cfg = await getConfig();
@@ -26,6 +34,9 @@
       cfg.ai = cfg.ai || {};
       cfg.reply = cfg.reply || {};
       cfg.reply.ai_guard = cfg.reply.ai_guard || {};
+      cfg.reply.memory = cfg.reply.memory || {};
+      cfg.reply.self_check = cfg.reply.self_check || {};
+      cfg.ai.embedding = cfg.ai.embedding || {};
       cfg.openai = cfg.openai || {};
       cfgStore.set(cfg);
     } catch (e) {
@@ -98,6 +109,21 @@
       showToast("error", "获取模型列表失败: " + e);
     }
     listingModels = false;
+  }
+
+  async function handlePlay() {
+    if (playing) return;
+    playing = true;
+    playError = "";
+    playResult = null;
+    try {
+      // 先保存，确保试跑用的是界面上的当前配置
+      await persist();
+      playResult = await previewAiReply(playText, null, playUid.trim() || null);
+    } catch (e) {
+      playError = String(e);
+    }
+    playing = false;
   }
 
   function useModel(section, name) {
@@ -323,6 +349,29 @@
         <label class="checkbox"><input type="checkbox" checked={boolField(cfg.reply?.ai_guard, "store_skips")}
           on:change={(e) => setField(cfg.reply.ai_guard, "store_skips", e.target.checked)} /> 记录跳过原因（避免重复调用 AI）</label>
 
+        <h3 class="sub-title">常客记忆</h3>
+        <label class="checkbox"><input type="checkbox" checked={boolField(cfg.reply.memory, "enabled")}
+          on:change={(e) => setField(cfg.reply.memory, "enabled", e.target.checked)} />
+          把与同一用户的最近往来注入提示词</label>
+        <p class="hint-note">回复前从本地历史库取出这位用户最近几次「他留言 / 你回复」，
+          让回复能接上前文或称呼。只读本地数据、不额外调用模型；历史库本身不会上传。</p>
+        <div class="field"><label for="cfg-mem-count">注入条数 <span class="hint">（0=关闭）</span></label>
+          <input id="cfg-mem-count" type="number" min="0" max="10" value={numField(cfg.reply.memory, "count")}
+            on:input={(e) => setField(cfg.reply.memory, "count", Number(e.target.value))} /></div>
+        <div class="field"><label for="cfg-mem-chars">每条截断字符数</label>
+          <input id="cfg-mem-chars" type="number" min="20" max="500" value={numField(cfg.reply.memory, "max_chars")}
+            on:input={(e) => setField(cfg.reply.memory, "max_chars", Number(e.target.value))} /></div>
+
+        <h3 class="sub-title">回复自检</h3>
+        <label class="checkbox"><input type="checkbox" checked={boolField(cfg.reply.self_check, "enabled")}
+          on:change={(e) => setField(cfg.reply.self_check, "enabled", e.target.checked)} />
+          发表前自评并自动改写</label>
+        <p class="hint-note">开启后每次生成会多一次调用：模型以审稿人视角给回复打分，
+          低于阈值时直接采用它给出的改写版本。在意成本时保持关闭。</p>
+        <div class="field"><label for="cfg-self-score">改写阈值 <span class="hint">（0~100，越低越少触发改写）</span></label>
+          <input id="cfg-self-score" type="number" min="0" max="100" value={numField(cfg.reply.self_check, "min_score")}
+            on:input={(e) => setField(cfg.reply.self_check, "min_score", Number(e.target.value))} /></div>
+
         <h3 class="sub-title">关键词过滤</h3>
         <label class="checkbox"><input type="checkbox" checked={boolField(cfg.reply?.keyword_filter, "enabled")}
           on:change={(e) => setField(ensureObj(cfg.reply, "keyword_filter"), "enabled", e.target.checked)} /> 启用关键词过滤</label>
@@ -412,9 +461,10 @@
         <div class="field"><label for="cfg-ai-output-price">输出价格（元 / 百万 token，0=不估算）</label>
           <input id="cfg-ai-output-price" type="number" step="0.01" min="0" value={field(cfg.ai, "output_price_per_million")}
             on:input={(e) => setField(cfg.ai, "output_price_per_million", parseFloat(e.target.value) || 0)} /></div>
+
         <div class="field">
           <button type="button" class="btn-mini" on:click={handleTest} disabled={testing}>
-            {testing ? "测试中..." : "保存并测试连接"}
+            {testing ? "测试中..." : "保存并测试对话连接"}
           </button>
         </div>
         {#if testResult}
@@ -424,6 +474,61 @@
             {:else}
               连接失败：{testResult.error}
             {/if}
+          </p>
+        {/if}
+
+        <h3 class="sub-title">语义去重（embedding）</h3>
+        <label class="checkbox"><input type="checkbox" checked={boolField(cfg.ai.embedding, "enabled")}
+          on:change={(e) => setField(cfg.ai.embedding, "enabled", e.target.checked)} />
+          用 embedding 余弦相似度判断回复是否重复</label>
+        <p class="hint-note">默认按字符二元组比对；开启后改用 OpenAI 兼容的 /embeddings 接口，
+          能识别「换一种说法」的重复。用 DeepSeek 生成回复时必须显式填写端点，
+          Ollama 会沿用本机地址的 /v1；任何一步失败都会自动退回字符比对。</p>
+        <div class="field"><label for="cfg-emb-url">端点地址 <span class="hint">（留空按当前提供商推断）</span></label>
+          <input id="cfg-emb-url" type="text" placeholder="https://api.siliconflow.cn/v1" value={field(cfg.ai.embedding, "base_url")}
+            on:input={(e) => setField(cfg.ai.embedding, "base_url", e.target.value)} /></div>
+        <div class="field"><label for="cfg-emb-key">API Key <span class="hint">（留空沿用当前提供商的 Key）</span></label>
+          <input id="cfg-emb-key" type="password" value={field(cfg.ai.embedding, "api_key")}
+            on:input={(e) => setField(cfg.ai.embedding, "api_key", e.target.value)} /></div>
+        <div class="field"><label for="cfg-emb-model">向量模型</label>
+          <input id="cfg-emb-model" type="text" placeholder="text-embedding-3-small" value={field(cfg.ai.embedding, "model")}
+            on:input={(e) => setField(cfg.ai.embedding, "model", e.target.value)} /></div>
+        <div class="field"><label for="cfg-emb-threshold">相似度阈值 <span class="hint">（0.87 推荐，0=关闭）</span></label>
+          <input id="cfg-emb-threshold" type="number" step="0.01" min="0" max="1" value={field(cfg.ai.embedding, "threshold")}
+            on:input={(e) => setField(cfg.ai.embedding, "threshold", parseFloat(e.target.value) || 0)} /></div>
+        <div class="field"><label for="cfg-emb-candidates">比对条数</label>
+          <input id="cfg-emb-candidates" type="number" min="1" max="200" value={numField(cfg.ai.embedding, "candidates")}
+            on:input={(e) => setField(cfg.ai.embedding, "candidates", Number(e.target.value))} /></div>
+
+        <h3 class="sub-title">试跑</h3>
+        <p class="hint-note">用一段评论跑一遍完整流程（人设、安全门、常客记忆、相似度去重），
+          只显示结果，不发表、不写历史。会先保存当前配置。</p>
+        <div class="field"><label for="cfg-play-text">评论文本</label>
+          <textarea id="cfg-play-text" rows="3" placeholder="例如：这期讲得好，但 BGM 叫什么？"
+            value={playText} on:input={(e) => (playText = e.target.value)}></textarea></div>
+        <div class="field"><label for="cfg-play-uid">用户 UID <span class="hint">（可留空；填写后会带上这位用户的常客记忆）</span></label>
+          <input id="cfg-play-uid" type="text" placeholder="例如 123456" value={playUid}
+            on:input={(e) => (playUid = e.target.value)} /></div>
+        <div class="field">
+          <button type="button" class="btn-mini" on:click={handlePlay} disabled={playing || !playText.trim()}>
+            {playing ? "生成中..." : "试跑一次"}
+          </button>
+        </div>
+        {#if playError}
+          <p class="test-result test-err">试跑失败：{playError}</p>
+        {/if}
+        {#if playResult}
+          {#if playResult.action === "skip"}
+            <p class="play-skip">安全门判定跳过：{playResult.reason || "未给出原因"}（risk={playResult.risk}，置信度 {playResult.confidence}）</p>
+          {:else}
+            <div class="play-reply">{playResult.text}</div>
+          {/if}
+          <p class="play-meta">
+            {playResult.provider} / {playResult.model} · {playResult.total_tokens} tokens · {playResult.latency_ms} ms
+            {#if playResult.memory_count > 0} · 记忆 {playResult.memory_count} 条{/if}
+            {#if playResult.self_check_score !== null && playResult.self_check_score !== undefined} · 自检 {playResult.self_check_score} 分{/if}
+            {#if playResult.dedupe_rewritten} · 已因重复重写{/if}
+            {#if playResult.fallback_used} · 走了回退{/if}
           </p>
         {/if}
       {/if}
@@ -474,6 +579,17 @@
   .test-result { font-size: 0.8rem; line-height: 1.6; margin: -2px 0 14px; word-break: break-all; }
   .test-ok { color: #2ecc71; }
   .test-err { color: #e74c3c; }
+  .play-reply {
+    background: #0d1b2a; border: 1px solid #1e3a5f; border-left: 3px solid #00b4d8;
+    border-radius: 6px; padding: 10px 12px; font-size: 0.85rem; line-height: 1.7;
+    color: #e0e8f0; white-space: pre-wrap; word-break: break-word; margin-bottom: 8px;
+  }
+  .play-skip {
+    background: #1a1208; border: 1px solid #6b4d1e; border-left: 3px solid #f0c060;
+    border-radius: 6px; padding: 10px 12px; font-size: 0.82rem; line-height: 1.6;
+    color: #f0c060; margin-bottom: 8px;
+  }
+  .play-meta { color: #5a7a9a; font-size: 0.75rem; line-height: 1.6; margin-bottom: 14px; }
   .checkbox { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; font-size: 0.85rem; color: #c0d0e0; cursor: pointer; }
   .checkbox.dry { color: #f0c060; border-left: 3px solid #f0c060; padding-left: 10px; }
   .checkbox input { width: auto; accent-color: #00b4d8; }

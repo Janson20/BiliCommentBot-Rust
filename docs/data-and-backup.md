@@ -31,7 +31,7 @@ C:\Users\<你的用户名>\AppData\Roaming\BiliCommentBot-RS\
 | --- | --- | --- |
 | `config.toml` | 全部配置，含 Cookie 与 API Key | 是 |
 | `bilibili_cookie.json` | 扫码登录写入的会话凭证 | 是 |
-| `history.db` | 回复历史、去重依据、AI 跳过记录、每日用量（SQLite） | 是（含评论内容与 UID） |
+| `history.db` | 回复历史、去重依据、AI 跳过记录、每日用量、回复向量（SQLite） | 是（含评论内容与 UID） |
 | `history.db-wal` / `history.db-shm` | SQLite 的 WAL 与共享内存文件，正常运行时会存在 | 是 |
 | `video_cache.json` | 投稿视频列表缓存 | 否 |
 | `app.lock` | 单实例锁文件，进程退出即释放 | 否 |
@@ -45,6 +45,7 @@ C:\Users\<你的用户名>\AppData\Roaming\BiliCommentBot-RS\
 | `history` | 已回复的评论 ID、正文、时间，是去重的依据 |
 | `ignored_comments` | AI 安全门跳过的评论及原因，避免每轮重复调用 AI |
 | `ai_usage_daily` | 每日调用量、输入/输出 token、跳过数、失败数 |
+| `reply_vectors` | 语义去重用的回复向量（`model` / `dims` / `vector` BLOB），按模型隔离并只保留 90 天 |
 
 ## 备份与迁移
 

@@ -35,6 +35,9 @@ export const listOllamaModels = () => invoke("list_ollama_models");
 export const testAiConnection = (provider) => invoke("test_ai_connection", { provider });
 export const listAiModels = (provider) => invoke("list_ai_models", { provider });
 export const getAiStats = () => invoke("get_ai_stats");
+// 试跑：用任意评论走完整生成流程，不发表、不写历史
+export const previewAiReply = (text, user, uid) =>
+  invoke("preview_ai_reply", { text, user, uid });
 export const getIgnoredComments = (limit = 100) =>
   invoke("get_ignored_comments", { limit });
 export const clearIgnoredComments = () => invoke("clear_ignored_comments");

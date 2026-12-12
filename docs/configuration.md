@@ -129,6 +129,23 @@ LM Studio、vLLM、llama.cpp server 等。
 | `input_price_per_million` | `0.0` | 输入 token 单价（元 / 百万 token），`0` 表示不估算费用 |
 | `output_price_per_million` | `0.0` | 输出 token 单价（元 / 百万 token） |
 
+### [ai.embedding]
+
+语义去重：用 embedding 的余弦相似度判断「新回复是不是又在说同一句话」。
+
+| 字段 | 默认值 | 说明 |
+| --- | --- | --- |
+| `enabled` | `false` | 开启后改用 embedding 比对；关闭时按字符二元组（Jaccard）比对 |
+| `base_url` | `""` | OpenAI 兼容的根地址，程序拼 `/embeddings`。留空时 Ollama 用 `{base_url}/v1`、OpenAI 兼容端点沿用其地址；DeepSeek 无 embedding 接口，必须显式填写 |
+| `api_key` | `""` | 独立 Key，留空沿用当前 provider 的 Key |
+| `model` | `text-embedding-3-small` | 向量模型，如 `bge-m3`、`nomic-embed-text` |
+| `threshold` | `0.87` | 余弦相似度阈值（0~1），超过即视为重复并重写一次；`0` 关闭 |
+| `candidates` | `24` | 每次比对取多少条近期回复向量 |
+
+向量随回复落库在 `history` 库的 `reply_vectors` 表（只保留 90 天），换模型后旧向量不会被误用。
+任何一步失败（端点未配置、超时、维度不一致）都会**静默退回字符相似度**，不会阻断回复本身。
+语义阈值与 `[reply].dedupe_threshold` 相互独立：前者是余弦尺度，后者是字符重合尺度。
+
 ## [reply]
 
 | 字段 | 默认值 | 说明 |
@@ -150,6 +167,30 @@ LM Studio、vLLM、llama.cpp server 等。
 | `dry_run` | `false` | 预览模式：走完整流程生成回复并写日志，但不实际发表、不记录历史 |
 
 `only_bvid` 是「目标」而不是「过滤器」：填了它就直接只处理该视频，不抓取投稿列表，因此也不再要求配置 `uid`。
+
+### [reply.memory]
+
+常客记忆：把与同一位用户最近的「他留言 / 你回复」注入提示词，让回复能接上前文或称呼。
+
+| 字段 | 默认值 | 说明 |
+| --- | --- | --- |
+| `enabled` | `true` | 总开关 |
+| `count` | `3` | 注入最近多少条往来，`0` 表示不注入 |
+| `max_chars` | `100` | 每条评论 / 回复各自截断的字符数（下限 20） |
+
+数据来源是本机的 `history.db`，只取「已经成功发表」的记录，**不额外调用模型**，也不会上传历史库。
+注入的内容用 `<user_memory>` 边界包裹并做同样的不可信文本清洗。
+
+### [reply.self_check]
+
+回复自检：发表前让模型以审稿人视角给回复打分，低于阈值时直接采用它给出的改写版本。
+
+| 字段 | 默认值 | 说明 |
+| --- | --- | --- |
+| `enabled` | `false` | 总开关。开启后每次生成多消耗一次调用 |
+| `min_score` | `70` | 低于该分数（0~100）才采用改写版本 |
+
+自检返回 `{"score","problems","rewrite"}`；返回内容无法解析或调用失败时一律沿用原回复，不会把 JSON 当正文发布。
 
 ### [reply.ai_guard]
 
@@ -246,6 +287,6 @@ AI 安全门要求模型输出结构化 JSON 决策，广告、引战、敏感�
 
 | 文档 | 内容 |
 | --- | --- |
-| [AI 引擎与安全策略](ai-providers.md) | 三家引擎的差异、回退、安全门、提示注入防护、用量预算 |
+| [AI 引擎与安全策略](ai-providers.md) | 三家引擎的差异、回退、安全门、提示注入防护、常客记忆、语义去重、回复自检、用量预算 |
 | [数据与备份](data-and-backup.md) | 数据目录、文件清单、备份迁移、卸载清理 |
 | [常见问题](troubleshooting.md) | 不回复、登录失效、限流、Ollama 连不上等排查 |

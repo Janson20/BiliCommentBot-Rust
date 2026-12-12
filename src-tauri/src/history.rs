@@ -197,7 +197,16 @@ impl HistoryManager {
                 skips             INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (day, provider, model)
             );
-            CREATE INDEX IF NOT EXISTS idx_ai_usage_day ON ai_usage_daily(day);",
+            CREATE INDEX IF NOT EXISTS idx_ai_usage_day ON ai_usage_daily(day);
+
+            CREATE TABLE IF NOT EXISTS reply_vectors (
+                comment_id  TEXT PRIMARY KEY,
+                model       TEXT NOT NULL DEFAULT '',
+                dims        INTEGER NOT NULL DEFAULT 0,
+                vector      BLOB NOT NULL,
+                created_at  INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS idx_reply_vectors_created ON reply_vectors(created_at);",
         )?;
 
         Ok(conn)
@@ -583,6 +592,113 @@ impl HistoryManager {
         })
     }
 
+    /// 与某位用户最近的往来（按时间正序返回），以及历史互动总次数。
+    ///
+    /// `uid` 为空、`limit` 为 0 或数据库不可用时返回 `(0, 空)`。
+    /// 只统计已经成功发表（`reply_content` 非空）的记录。
+    pub fn recent_interactions(&self, uid: &str, limit: usize) -> (u64, Vec<(String, String)>) {
+        let uid = uid.trim();
+        if uid.is_empty() || limit == 0 {
+            return (0, Vec::new());
+        }
+        self.with_conn((0u64, Vec::new()), |conn| {
+            let total: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM history WHERE uid = ?1 AND reply_content <> ''",
+                    params![uid],
+                    |row| row.get(0),
+                )
+                .unwrap_or(0);
+
+            let mut stmt = match conn.prepare(
+                "SELECT content, reply_content FROM history
+                 WHERE uid = ?1 AND reply_content <> ''
+                 ORDER BY reply_time DESC, id DESC
+                 LIMIT ?2",
+            ) {
+                Ok(stmt) => stmt,
+                Err(e) => {
+                    log::error!("准备常客记忆查询失败: {}", e);
+                    return (total.max(0) as u64, Vec::new());
+                }
+            };
+            let rows = stmt.query_map(params![uid, limit as i64], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            });
+            let mut items: Vec<(String, String)> = match rows {
+                Ok(rows) => rows.filter_map(|row| row.ok()).collect(),
+                Err(e) => {
+                    log::error!("常客记忆查询失败: {}", e);
+                    Vec::new()
+                }
+            };
+            // 查询是倒序（最近在前），提示词里按时间正序读更自然
+            items.reverse();
+            (total.max(0) as u64, items)
+        })
+    }
+
+    /// 保存一条回复的语义向量（语义去重比对用）
+    pub fn save_reply_vector(&self, comment_id: &str, model: &str, vector: &[f32]) {
+        if comment_id.is_empty() || vector.is_empty() {
+            return;
+        }
+        let bytes = crate::embedding::encode_vector(vector);
+        let dims = vector.len() as i64;
+        let now = unix_now();
+        self.with_conn((), |conn| {
+            if let Err(e) = conn.execute(
+                "INSERT OR REPLACE INTO reply_vectors
+                 (comment_id, model, dims, vector, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![comment_id, model, dims, bytes, now],
+            ) {
+                log::warn!("写入语义向量失败 ({}): {}", comment_id, e);
+            }
+            // 向量只服务近期去重，保留 90 天足够，避免历史库无限增长
+            conn.execute(
+                "DELETE FROM reply_vectors WHERE created_at < ?1",
+                params![now - 90 * 24 * 3600],
+            )
+            .ok();
+        });
+    }
+
+    /// 最近若干条同模型回复的向量（最新在前）
+    pub fn recent_reply_vectors(&self, model: &str, limit: usize) -> Vec<Vec<f32>> {
+        if limit == 0 {
+            return Vec::new();
+        }
+        self.with_conn(Vec::new(), |conn| {
+            let mut stmt = match conn.prepare(
+                "SELECT vector FROM reply_vectors
+                 WHERE model = ?1
+                 ORDER BY created_at DESC, rowid DESC
+                 LIMIT ?2",
+            ) {
+                Ok(stmt) => stmt,
+                Err(e) => {
+                    log::error!("准备语义向量查询失败: {}", e);
+                    return Vec::new();
+                }
+            };
+            let rows = stmt.query_map(params![model, limit as i64], |row| {
+                row.get::<_, Vec<u8>>(0)
+            });
+            match rows {
+                Ok(rows) => rows
+                    .filter_map(|row| row.ok())
+                    .map(|bytes| crate::embedding::decode_vector(&bytes))
+                    .filter(|vector| !vector.is_empty())
+                    .collect(),
+                Err(e) => {
+                    log::error!("语义向量查询失败: {}", e);
+                    Vec::new()
+                }
+            }
+        })
+    }
+
     /// 这条评论是否已被 AI 安全门跳过（数据库不可用时返回 false）
     pub fn is_ignored(&self, comment_id: &str) -> bool {
         self.with_conn(false, |conn| {
@@ -782,6 +898,7 @@ impl HistoryManager {
             // 跳过记录与回复历史同属"用户可见的评论记录"，一并清掉；
             // AI 用量统计保留，便于继续观察费用趋势。
             conn.execute("DELETE FROM ignored_comments", []).ok();
+            conn.execute("DELETE FROM reply_vectors", []).ok();
             // VACUUM to reclaim disk space
             conn.execute("VACUUM", []).ok();
         });
@@ -868,6 +985,59 @@ mod tests {
         assert_eq!(groups[0].2.len(), 2);
         assert_eq!(groups[1].0, "BV_B");
         assert_eq!(groups[1].2.len(), 1);
+
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn test_recent_interactions_by_uid() {
+        let tmp = std::env::temp_dir().join("test_history_memory.db");
+        let _ = std::fs::remove_file(&tmp);
+        let hm = HistoryManager::new(&tmp);
+
+        hm.add("c1", "BV1", "", "第一问", "小明", "42", 100, "第一答", None, None, 0);
+        hm.add("c2", "BV2", "", "第二问", "小明", "42", 200, "第二答", None, None, 0);
+        hm.add("c3", "BV1", "", "别人的问题", "小红", "7", 300, "别人的回答", None, None, 0);
+
+        let (total, items) = hm.recent_interactions("42", 1);
+        assert_eq!(total, 2, "总数应统计全部历史互动");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].0, "第二问");
+        assert_eq!(items[0].1, "第二答");
+
+        let (total, items) = hm.recent_interactions("42", 10);
+        assert_eq!(total, 2);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].0, "第一问", "应按时间正序交给提示词");
+        assert_eq!(items[1].0, "第二问");
+
+        assert!(hm.recent_interactions("", 10).1.is_empty());
+        assert!(hm.recent_interactions("42", 0).1.is_empty());
+
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn test_reply_vectors_roundtrip() {
+        let tmp = std::env::temp_dir().join("test_history_vectors.db");
+        let _ = std::fs::remove_file(&tmp);
+        let hm = HistoryManager::new(&tmp);
+
+        hm.save_reply_vector("c1", "m1", &[1.0, 0.0]);
+        hm.save_reply_vector("c2", "m1", &[0.0, 1.0]);
+        hm.save_reply_vector("c3", "other", &[1.0, 1.0]);
+        hm.save_reply_vector("c4", "m1", &[]);
+
+        let vectors = hm.recent_reply_vectors("m1", 10);
+        assert_eq!(vectors.len(), 2, "只比对同一模型的向量");
+        assert_eq!(vectors[0], vec![0.0, 1.0], "最新在前");
+        assert_eq!(vectors[1], vec![1.0, 0.0]);
+
+        assert!(hm.recent_reply_vectors("m1", 0).is_empty());
+        assert!(hm.recent_reply_vectors("missing", 10).is_empty());
+
+        hm.clear();
+        assert!(hm.recent_reply_vectors("m1", 10).is_empty(), "清空历史应一并清掉向量");
 
         let _ = std::fs::remove_file(&tmp);
     }

@@ -11,9 +11,10 @@ use serde::{Deserialize, Serialize};
 use crate::comment_fetcher::Comment;
 use crate::config::{AiFallback, AiGuardConfig, AiProvider, RawConfig};
 use crate::deepseek;
+use crate::embedding;
 use crate::ollama;
 use crate::openai;
-use crate::prompt::{self, ChatMessage};
+use crate::prompt::{self, ChatMessage, MemoryExchange};
 use crate::rate_limiter::RetryPolicy;
 
 /// 单次请求的通用参数
@@ -73,6 +74,12 @@ pub struct AiReplyResult {
     pub model: String,
     pub usage: TokenUsage,
     pub fallback_used: bool,
+    /// 发表前自检的分数（0~100），未开启自检时为 None
+    pub self_check_score: Option<u32>,
+    /// 是否因为与近期回复相似而被重写过
+    pub dedupe_rewritten: bool,
+    /// 本次是否注入了常客记忆
+    pub memory_used: bool,
 }
 
 /// 连接测试结果
@@ -263,36 +270,164 @@ fn rejection_reason(decision: &DecisionDraft, guard: &AiGuardConfig) -> String {
     }
 }
 
+/// 一次生成的完整输入。
+///
+/// 用结构体代替十几个位置参数：以后再加入新的上下文（记忆、向量、素材）时
+/// 不必改签名，调用点也不会因为参数顺序写错而静默取到别的字段。
+pub struct GenerationInput<'a> {
+    pub comment: &'a Comment,
+    pub thread: &'a [Comment],
+    pub recent_comments: &'a [Comment],
+    pub video_title: Option<&'a str>,
+    pub video_desc: Option<&'a str>,
+    pub style_examples: &'a [String],
+    pub avoid_replies: &'a [String],
+    /// 与当前评论者最近的若干次往来
+    pub memory: &'a [MemoryExchange],
+    /// 与该用户的历史互动总次数（含不在 memory 里的更早往来）
+    pub memory_total: u64,
+    /// 单条记忆的截断长度
+    pub memory_max_chars: usize,
+    /// 已落库的近期回复向量（语义去重比对用）
+    pub avoid_vectors: &'a [Vec<f32>],
+}
+
+impl<'a> GenerationInput<'a> {
+    fn prompt_input<'b>(
+        &'b self,
+        system_prompt: &'b str,
+        guard: &'b AiGuardConfig,
+    ) -> prompt::PromptInput<'b> {
+        self.prompt_input_with(system_prompt, guard, self.avoid_replies)
+    }
+
+    fn prompt_input_with<'b>(
+        &'b self,
+        system_prompt: &'b str,
+        guard: &'b AiGuardConfig,
+        avoid_replies: &'b [String],
+    ) -> prompt::PromptInput<'b> {
+        prompt::PromptInput {
+            system_prompt,
+            video_title: self.video_title,
+            video_desc: self.video_desc,
+            thread: self.thread,
+            recent_comments: self.recent_comments,
+            comment: self.comment,
+            style_examples: self.style_examples,
+            avoid_replies,
+            memory: self.memory,
+            memory_total: self.memory_total,
+            memory_max_chars: self.memory_max_chars,
+            guard,
+        }
+    }
+}
+
+/// 相似度判定用的模式
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SimilarityMode {
+    /// embedding 余弦相似度
+    Semantic,
+    /// 字符二元组 Jaccard
+    Lexical,
+}
+
+impl SimilarityMode {
+    fn label(self) -> &'static str {
+        match self {
+            SimilarityMode::Semantic => "语义",
+            SimilarityMode::Lexical => "字符",
+        }
+    }
+}
+
+/// 新回复与近期回复的最高相似度。
+///
+/// 语义去重开启且历史里已有同模型的向量时用 embedding；未配置、模型未变但
+/// 调用失败时静默退回字符二元组——去重这一环永远要有结论，不能因为
+/// embedding 服务抖动就把「可能重复」的回复直接发出去。
+async fn max_recent_similarity(
+    client: &reqwest::Client,
+    config: &RawConfig,
+    text: &str,
+    avoid_replies: &[String],
+    avoid_vectors: &[Vec<f32>],
+    policy: RetryPolicy,
+) -> (f64, SimilarityMode) {
+    if config.ai.embedding.enabled && !avoid_vectors.is_empty() {
+        // 配置不完整只记 DEBUG：否则每条评论都刷一条 WARN，日志会被淹掉
+        match embedding::resolve_endpoint(config) {
+            Ok(_) => {
+                // 在回复主路径上不做重试：一次失败就降级，避免退避把回复拖慢几十秒
+                let single_shot = RetryPolicy {
+                    max_retries: 0,
+                    ..policy
+                };
+                match embedding::embed_one(client, config, text, single_shot).await {
+                    Ok(Some(vector)) => {
+                        let mut worst = 0.0f64;
+                        for old in avoid_vectors {
+                            let score = embedding::cosine(&vector, old);
+                            if score > worst {
+                                worst = score;
+                            }
+                        }
+                        return (worst, SimilarityMode::Semantic);
+                    }
+                    Ok(None) => {}
+                    Err(e) => log::warn!("语义去重调用失败，本次退回字符相似度: {}", e),
+                }
+            }
+            Err(e) => log::debug!("语义去重未生效（配置不完整）: {}", e),
+        }
+    }
+    let mut worst = 0.0f64;
+    for old in avoid_replies {
+        let score = prompt::similarity(text, old);
+        if score > worst {
+            worst = score;
+        }
+    }
+    (worst, SimilarityMode::Lexical)
+}
+
+/// 自检返回的结构化结果
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SelfCheckDraft {
+    #[serde(default)]
+    score: f64,
+    #[serde(default)]
+    problems: Vec<String>,
+    #[serde(default)]
+    rewrite: String,
+}
+
+fn parse_self_check(raw: &str) -> Option<SelfCheckDraft> {
+    let json = prompt::extract_json_object(raw)?;
+    let mut draft: SelfCheckDraft = serde_json::from_str(&json).ok()?;
+    if !draft.score.is_finite() {
+        return None;
+    }
+    draft.score = draft.score.clamp(0.0, 100.0);
+    draft.rewrite = draft.rewrite.trim().to_string();
+    Some(draft)
+}
+
 /// 生成一条评论的 AI 回复 / 跳过决策。
-#[allow(clippy::too_many_arguments)]
 pub async fn generate_reply(
     client: &reqwest::Client,
     config: &RawConfig,
-    comment: &Comment,
-    thread: &[Comment],
-    recent_comments: &[Comment],
-    video_title: Option<&str>,
-    video_desc: Option<&str>,
-    style_examples: &[String],
-    avoid_replies: &[String],
+    input: &GenerationInput<'_>,
     policy: RetryPolicy,
 ) -> Result<AiReplyResult> {
     let guard = &config.reply.ai_guard;
     let guard_on = prompt::guard_active(guard);
     let system_prompt = system_prompt_for(config, config.ai.provider);
+    let memory_used = !input.memory.is_empty();
+    let avoid_replies = input.avoid_replies;
 
-    let input = prompt::PromptInput {
-        system_prompt: &system_prompt,
-        video_title,
-        video_desc,
-        thread,
-        recent_comments,
-        comment,
-        style_examples,
-        avoid_replies,
-        guard,
-    };
-    let messages = prompt::build_reply_messages(&input);
+    let messages = prompt::build_reply_messages(&input.prompt_input(&system_prompt, guard));
 
     let (first, provider, fallback_used) =
         call_with_fallback(client, config, &messages, guard_on, policy).await?;
@@ -318,6 +453,9 @@ pub async fn generate_reply(
             model,
             usage,
             fallback_used,
+            self_check_score: None,
+            dedupe_rewritten: false,
+            memory_used,
         });
     }
 
@@ -342,7 +480,10 @@ pub async fn generate_reply(
 
     if needs_review {
         let first_json = serde_json::to_string(&decision).unwrap_or_default();
-        let review_messages = prompt::build_review_messages(&input, &first_json);
+        let review_messages = prompt::build_review_messages(
+            &input.prompt_input(&system_prompt, guard),
+            &first_json,
+        );
         match call_with_fallback(client, config, &review_messages, true, policy).await {
             Ok((review, review_provider, review_fallback)) => {
                 usage.add(review.usage);
@@ -377,6 +518,9 @@ pub async fn generate_reply(
             model,
             usage,
             fallback_used,
+            self_check_score: None,
+            dedupe_rewritten: false,
+            memory_used,
         });
     }
 
@@ -393,18 +537,8 @@ pub async fn generate_reply(
                 enabled: false,
                 ..guard.clone()
             };
-            let plain_input = prompt::PromptInput {
-                system_prompt: &system_prompt,
-                video_title,
-                video_desc,
-                thread,
-                recent_comments,
-                comment,
-                style_examples,
-                avoid_replies,
-                guard: &plain_guard,
-            };
-            let plain_messages = prompt::build_reply_messages(&plain_input);
+            let plain_messages =
+                prompt::build_reply_messages(&input.prompt_input(&system_prompt, &plain_guard));
             let (plain, plain_provider, plain_fallback) =
                 call_with_fallback(client, config, &plain_messages, false, policy).await?;
             usage.add(plain.usage);
@@ -428,32 +562,41 @@ pub async fn generate_reply(
     }
 
     // 与近期回复过于相似时重写一次（只重写一次，避免无限循环）
-    let threshold = config.reply.dedupe_threshold.clamp(0.0, 1.0);
-    if threshold > 0.0 && !avoid_replies.is_empty() {
-        let mut worst_score = 0.0f64;
-        for old in avoid_replies {
-            let score = prompt::similarity(&text, old);
-            if score > worst_score {
-                worst_score = score;
-            }
-        }
-        if worst_score >= threshold {
-            log::info!("AI 回复与近期回复相似度 {:.2}，尝试重写一次", worst_score);
+    let mut dedupe_rewritten = false;
+    let semantic_ready = config.ai.embedding.enabled && !input.avoid_vectors.is_empty();
+    let lexical_threshold = config.reply.dedupe_threshold.clamp(0.0, 1.0);
+    let semantic_threshold = config.ai.embedding.threshold.clamp(0.0, 1.0);
+    let should_check = if semantic_ready {
+        semantic_threshold > 0.0
+    } else {
+        lexical_threshold > 0.0 && !avoid_replies.is_empty()
+    };
+    if should_check {
+        let (worst_score, mode) = max_recent_similarity(
+            client,
+            config,
+            &text,
+            avoid_replies,
+            input.avoid_vectors,
+            policy,
+        )
+        .await;
+        let threshold = match mode {
+            SimilarityMode::Semantic => semantic_threshold,
+            SimilarityMode::Lexical => lexical_threshold,
+        };
+        if threshold > 0.0 && worst_score >= threshold {
+            log::info!(
+                "AI 回复与近期回复相似度 {:.2}（{}），尝试重写一次",
+                worst_score,
+                mode.label()
+            );
             let mut avoid_more = Vec::with_capacity(avoid_replies.len() + 1);
             avoid_more.push(text.clone());
             avoid_more.extend_from_slice(avoid_replies);
-            let retry_input = prompt::PromptInput {
-                system_prompt: &system_prompt,
-                video_title,
-                video_desc,
-                thread,
-                recent_comments,
-                comment,
-                style_examples,
-                avoid_replies: &avoid_more,
-                guard,
-            };
-            let mut retry_messages = prompt::build_reply_messages(&retry_input);
+            let mut retry_messages = prompt::build_reply_messages(
+                &input.prompt_input_with(&system_prompt, guard, &avoid_more),
+            );
             retry_messages.push(ChatMessage::user(
                 "上一版回复与历史回复过于相似，请换一种表达重写。只输出最终结果。",
             ));
@@ -489,11 +632,15 @@ pub async fn generate_reply(
                                 model,
                                 usage,
                                 fallback_used,
+                                self_check_score: None,
+                                dedupe_rewritten: false,
+                                memory_used,
                             });
                         }
                         let retry_text = retry_decision.reply.trim();
-                        if !retry_text.is_empty() && prompt::similarity(retry_text, &text) < 1.0 {
+                        if !retry_text.is_empty() && retry_text != text.as_str() {
                             text = retry_text.to_string();
+                            dedupe_rewritten = true;
                         }
                     } else {
                         log::warn!("相似度重写返回的 JSON 无法解析，沿用原回复");
@@ -501,6 +648,36 @@ pub async fn generate_reply(
                 }
                 Err(e) => log::warn!("相似度重写失败，沿用原回复: {}", e),
             }
+        }
+    }
+
+    // 发表前自检：让模型以审稿人视角给回复打分，低于阈值时直接采用改写版本
+    let mut self_check_score = None;
+    if config.reply.self_check.enabled {
+        let check_messages =
+            prompt::build_self_check_messages(&system_prompt, &input.comment.content, &text);
+        match call_with_fallback(client, config, &check_messages, true, policy).await {
+            Ok((checked, check_provider, check_fallback)) => {
+                usage.add(checked.usage);
+                provider = check_provider;
+                model = checked.model;
+                fallback_used = fallback_used || check_fallback;
+                match parse_self_check(&checked.text) {
+                    Some(draft) => {
+                        let score = draft.score.round() as u32;
+                        self_check_score = Some(score);
+                        let floor = config.reply.self_check.min_score.min(100);
+                        if score < floor && !draft.rewrite.is_empty() {
+                            log::info!("回复自检 {} 分（低于 {}），采用改写版本", score, floor);
+                            text = draft.rewrite;
+                        } else {
+                            log::debug!("回复自检 {} 分，问题: {:?}", score, draft.problems);
+                        }
+                    }
+                    None => log::warn!("回复自检返回内容无法解析，沿用原回复"),
+                }
+            }
+            Err(e) => log::warn!("回复自检失败，沿用原回复: {}", e),
         }
     }
 
@@ -515,6 +692,9 @@ pub async fn generate_reply(
         model,
         usage,
         fallback_used,
+        self_check_score,
+        dedupe_rewritten,
+        memory_used,
     })
 }
 
@@ -613,6 +793,34 @@ mod tests {
         let d = plain_decision("感谢支持");
         assert_eq!(d.action, "reply");
         assert_eq!(d.reply, "感谢支持");
+    }
+
+    #[test]
+    fn test_parse_self_check_normalizes() {
+        let draft = parse_self_check(
+            "{\"score\": 55.4, \"problems\": [\"太短\"], \"rewrite\": \"  改写版  \"}",
+        )
+        .expect("应解析成功");
+        assert!((draft.score - 55.4).abs() < 1e-9);
+        assert_eq!(draft.problems, vec!["太短".to_string()]);
+        assert_eq!(draft.rewrite, "改写版");
+    }
+
+    #[test]
+    fn test_parse_self_check_rejects_garbage() {
+        assert!(parse_self_check("这不是 JSON").is_none());
+        assert!(parse_self_check("{\"score\": \"高分\"}").is_none());
+        assert!(parse_self_check("{\"rewrite\": \"x\"}").is_some());
+        let clamped = parse_self_check("{\"score\": 120}").expect("分数应被截断");
+        assert!((clamped.score - 100.0).abs() < 1e-9);
+        let negative = parse_self_check("{\"score\": -10}").expect("分数应被截断");
+        assert!(negative.score.abs() < 1e-9);
+    }
+
+    #[test]
+    fn test_similarity_mode_labels() {
+        assert_eq!(SimilarityMode::Semantic.label(), "语义");
+        assert_eq!(SimilarityMode::Lexical.label(), "字符");
     }
 
     #[test]

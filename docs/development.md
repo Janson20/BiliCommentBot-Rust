@@ -50,8 +50,8 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-- 单元测试分布在各模块的 `#[cfg(test)] mod tests` 里，当前共 120 个，覆盖签名、BVID 转换、配置兼容、
-  提示词清洗与相似度、重试策略、日志轮转、路径解析与旧数据迁移、单实例锁等。
+- 单元测试分布在各模块的 `#[cfg(test)] mod tests` 里，当前共 136 个，覆盖签名、BVID 转换、配置兼容、
+  提示词清洗与相似度、常客记忆注入、embedding 解析与余弦相似度、重试策略、日志轮转、路径解析与旧数据迁移、单实例锁等。
 - 跑 `cargo check` / `cargo test` 前如果没构建过前端，会因为缺少 `dist/` 直接编译失败，先 `npm run build`。
 - 测试与开发模式的数据都落在 `src-tauri/target/dev-data`，不会污染 `%APPDATA%` 下的正式数据。
 
@@ -64,7 +64,7 @@ flowchart LR
         L[lib: api / stores / router / setup]
     end
     subgraph BE[Rust 后端]
-        C[commands.rs: 30 个 Tauri 命令]
+        C[commands.rs: 31 个 Tauri 命令]
         B[bot.rs: 主循环]
         A[ai.rs + prompt.rs]
         D[启动与系统集成]
@@ -89,14 +89,15 @@ flowchart LR
 | 模块 | 职责 |
 | --- | --- |
 | `src-tauri/src/main.rs` | 启动流程：旧数据迁移、日志初始化、托盘、单实例锁、窗口显隐、自动启动机器人 |
-| `commands.rs` | 前后端唯一接口，30 个 `#[tauri::command]` |
+| `commands.rs` | 前后端唯一接口，31 个 `#[tauri::command]`（含 AI 试跑 `preview_ai_reply`） |
 | `bot.rs` | 主循环编排：拉视频 → 拉评论 → 过滤 → AI → 发表 → 落库，处理每轮预算与配置热更新 |
 | `config.rs` | TOML 解析（`RawConfig` 保留未知字段）与运行时配置 |
-| `ai.rs` / `prompt.rs` | 统一 AI 调度、回退、安全门、用量统计；提示词构建、注入防护、相似度 |
+| `ai.rs` / `prompt.rs` | 统一 AI 调度、回退、安全门、常客记忆注入、相似度去重、回复自检、用量统计；提示词构建与注入防护 |
 | `deepseek.rs` / `ollama.rs` / `openai.rs` | 三个 provider 的请求与响应解析 |
+| `embedding.rs` | 语义去重的 embedding 客户端：端点推断、批量向量请求、余弦相似度、向量编解码 |
 | `comment_fetcher.rs` / `video_fetcher.rs` | 评论与楼中楼、投稿列表与视频缓存 |
 | `reply.rs` | 发表回复、点赞评论、点赞用户视频、粉丝判断 |
-| `history.rs` | `history.db` 的建表、查询、去重、跳过记录、用量汇总 |
+| `history.rs` | `history.db` 的建表、查询、去重、跳过记录、用量汇总、常客往来与回复向量 |
 | `rate_limiter.rs` | 请求间隔、指数退避重试（`RetryPolicy`）、`Retry-After` 处理 |
 | `http_client.rs` / `app_sign.rs` / `bvid.rs` | UA 轮换与 APP 参数、BiliDroid 签名、BVID 与 AID 互转 |
 | `cookie.rs` | 扫码登录、Cookie 持久化、刷新、校验 |

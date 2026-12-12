@@ -765,6 +765,132 @@ pub async fn get_ai_stats(
     }))
 }
 
+/// 试跑：用一段任意评论走完整生成流程，不发表、不写历史。
+///
+/// 用于在不碰 B站 的前提下验证人设、安全门、常客记忆与去重的实际效果；
+/// 与正式流程共用同一套提示词构建与回退逻辑，避免「试跑和线上不一致」。
+#[tauri::command]
+pub async fn preview_ai_reply(
+    bot_state: State<'_, Arc<BotState>>,
+    text: String,
+    user: Option<String>,
+    uid: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let config = bot_state.config.read().await.clone();
+    let content = text.trim().to_string();
+    if content.is_empty() {
+        return Err("请先输入要试跑的评论文本".to_string());
+    }
+    if !config.is_ai_configured() {
+        return Err(format!(
+            "{} 尚未配置完整，请先在「配置」里填写 API Key / 服务地址与模型名",
+            config.ai.provider.label()
+        ));
+    }
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    let comment = crate::comment_fetcher::Comment {
+        comment_id: format!("preview-{}", now),
+        content,
+        user: user
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| "试跑用户".to_string()),
+        uid: uid
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .unwrap_or_default(),
+        ctime: now,
+        parent_id: None,
+        root_id: None,
+        depth: 0,
+        children: Vec::new(),
+    };
+
+    let (style_examples, avoid_replies, memory, memory_total, avoid_vectors) = {
+        let history = bot_state.history.lock().await;
+        let styles = history.recent_replies(config.reply.style_examples_count as usize);
+        let dedupe_on = config.reply.dedupe_threshold > 0.0 || config.ai.embedding.enabled;
+        let avoid = if dedupe_on {
+            history.recent_replies(8)
+        } else {
+            Vec::new()
+        };
+        let mem = &config.reply.memory;
+        let (total, rows) = if mem.enabled && mem.count > 0 && !comment.uid.is_empty() {
+            history.recent_interactions(&comment.uid, mem.count as usize)
+        } else {
+            (0, Vec::new())
+        };
+        let memory: Vec<crate::prompt::MemoryExchange> = rows
+            .into_iter()
+            .map(|(content, reply)| crate::prompt::MemoryExchange { comment: content, reply })
+            .collect();
+        let vectors = if config.ai.embedding.enabled && config.ai.embedding.candidates > 0 {
+            history.recent_reply_vectors(
+                &config.ai.embedding.model,
+                config.ai.embedding.candidates as usize,
+            )
+        } else {
+            Vec::new()
+        };
+        (styles, avoid, memory, total, vectors)
+    };
+
+    let policy = bot_state.rate_limiter.retry_policy();
+    let timeout_secs = config.ai.request_timeout_secs.max(1) + 10;
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(timeout_secs))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let generation = crate::ai::GenerationInput {
+        comment: &comment,
+        thread: &[],
+        recent_comments: &[],
+        video_title: None,
+        video_desc: None,
+        style_examples: &style_examples,
+        avoid_replies: &avoid_replies,
+        memory: &memory,
+        memory_total,
+        memory_max_chars: config.reply.memory.max_chars.max(20) as usize,
+        avoid_vectors: &avoid_vectors,
+    };
+
+    let started = std::time::Instant::now();
+    let result = crate::ai::generate_reply(&client, &config, &generation, policy)
+        .await
+        .map_err(|e| e.to_string())?;
+    let elapsed = started.elapsed().as_millis() as u64;
+
+    Ok(serde_json::json!({
+        "action": match result.action {
+            crate::ai::AiAction::Reply => "reply",
+            crate::ai::AiAction::Skip => "skip",
+        },
+        "text": result.text,
+        "reason": result.reason,
+        "risk": result.risk,
+        "confidence": result.confidence,
+        "reviewed": result.reviewed,
+        "provider": result.provider.label(),
+        "model": result.model,
+        "prompt_tokens": result.usage.prompt_tokens,
+        "completion_tokens": result.usage.completion_tokens,
+        "total_tokens": result.usage.total(),
+        "latency_ms": elapsed,
+        "fallback_used": result.fallback_used,
+        "memory_used": result.memory_used,
+        "memory_count": memory.len(),
+        "self_check_score": result.self_check_score,
+        "dedupe_rewritten": result.dedupe_rewritten,
+    }))
+}
+
 #[tauri::command]
 pub async fn get_ignored_comments(
     bot_state: State<'_, Arc<BotState>>,

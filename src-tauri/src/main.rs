@@ -12,6 +12,7 @@ mod config;
 mod cookie;
 mod deepseek;
 mod desktop;
+mod embedding;
 mod history;
 mod http_client;
 mod logger;
@@ -255,6 +256,7 @@ fn main() {
             commands::test_ai_connection,
             commands::list_ai_models,
             commands::get_ai_stats,
+            commands::preview_ai_reply,
             commands::get_ignored_comments,
             commands::clear_ignored_comments,
             commands::set_password,

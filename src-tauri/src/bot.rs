@@ -16,6 +16,7 @@ use crate::cookie::CookieManager;
 use crate::history::HistoryManager;
 use crate::http_client;
 use crate::paths;
+use crate::prompt::MemoryExchange;
 use crate::rate_limiter::{RateLimiter, RetryPolicy};
 use crate::reply;
 use crate::video_fetcher::{self, VideoInfo};
@@ -680,12 +681,56 @@ async fn process_comments(
         let (style_examples, avoid_replies) = {
             let history = state.history.lock().await;
             let styles = history.recent_replies(config.reply.style_examples_count as usize);
-            let avoid = if config.reply.dedupe_threshold > 0.0 {
+            let dedupe_on =
+                config.reply.dedupe_threshold > 0.0 || config.ai.embedding.enabled;
+            let avoid = if dedupe_on {
                 history.recent_replies(8)
             } else {
                 Vec::new()
             };
             (styles, avoid)
+        };
+
+        // 常客记忆：与这位用户最近的往来（只读本地历史库，不额外调用模型）
+        let (memory_total, memory) = {
+            let mem = &config.reply.memory;
+            if mem.enabled && mem.count > 0 && !comment.uid.trim().is_empty() {
+                let history = state.history.lock().await;
+                let (total, rows) =
+                    history.recent_interactions(&comment.uid, mem.count as usize);
+                let items: Vec<MemoryExchange> = rows
+                    .into_iter()
+                    .map(|(content, reply)| MemoryExchange {
+                        comment: content,
+                        reply,
+                    })
+                    .collect();
+                if !items.is_empty() {
+                    state.send_log(
+                        "DEBUG",
+                        &format!(
+                            "  附带常客记忆: 与 {} 互动 {} 次，注入 {} 条",
+                            comment.user,
+                            total,
+                            items.len()
+                        ),
+                    );
+                }
+                (total, items)
+            } else {
+                (0, Vec::new())
+            }
+        };
+
+        // 语义去重：取出近期同模型的回复向量
+        let avoid_vectors = if config.ai.embedding.enabled && config.ai.embedding.candidates > 0 {
+            let history = state.history.lock().await;
+            history.recent_reply_vectors(
+                &config.ai.embedding.model,
+                config.ai.embedding.candidates as usize,
+            )
+        } else {
+            Vec::new()
         };
 
         // 日预算：超限后当天不再调用 AI，避免费用失控
@@ -727,19 +772,20 @@ async fn process_comments(
             "INFO",
             &format!("  => 调用 {} 生成回复...", config.ai.provider.label()),
         );
-        let ai_result = ai::generate_reply(
-            client,
-            config,
+        let generation = ai::GenerationInput {
             comment,
-            &thread,
-            &recent,
-            Some(&video.title),
-            Some(&video.desc),
-            &style_examples,
-            &avoid_replies,
-            policy,
-        )
-        .await;
+            thread: &thread,
+            recent_comments: &recent,
+            video_title: Some(&video.title),
+            video_desc: Some(&video.desc),
+            style_examples: &style_examples,
+            avoid_replies: &avoid_replies,
+            memory: &memory,
+            memory_total,
+            memory_max_chars: config.reply.memory.max_chars.max(20) as usize,
+            avoid_vectors: &avoid_vectors,
+        };
+        let ai_result = ai::generate_reply(client, config, &generation, policy).await;
 
         let ai_result = match ai_result {
             Ok(result) => {
@@ -760,15 +806,26 @@ async fn process_comments(
                         &format!("  主 provider 失败，已回退到 {}", result.provider.label()),
                     );
                 }
+                let mut extras = String::new();
+                if result.memory_used {
+                    extras.push_str(" memory=on");
+                }
+                if result.dedupe_rewritten {
+                    extras.push_str(" dedupe=rewritten");
+                }
+                if let Some(score) = result.self_check_score {
+                    extras.push_str(&format!(" self_check={}", score));
+                }
                 state.send_log(
                     "DEBUG",
                     &format!(
-                        "  AI 决策: {:?} risk={} confidence={:.2}{} tokens={}",
+                        "  AI 决策: {:?} risk={} confidence={:.2}{} tokens={}{}",
                         result.action,
                         result.risk,
                         result.confidence,
                         if result.reviewed { "（已复核）" } else { "" },
-                        result.usage.total()
+                        result.usage.total(),
+                        extras
                     ),
                 );
                 result
@@ -890,6 +947,44 @@ async fn process_comments(
                         comment.depth,
                     );
                 }
+                // 语义去重：把这条回复的向量落库，供后续比对。
+                // 失败只影响下一次的去重精度，不影响已经发表的回复。
+                if config.ai.embedding.enabled {
+                    match crate::embedding::resolve_endpoint(config) {
+                        Ok(_) => {
+                            // 已在关键路径之后，同样只发一次：失败只影响下次去重精度
+                            let single_shot = RetryPolicy {
+                                max_retries: 0,
+                                ..policy
+                            };
+                            match crate::embedding::embed_one(
+                                client,
+                                config,
+                                &full_reply,
+                                single_shot,
+                            )
+                            .await
+                            {
+                                Ok(Some(vector)) => {
+                                    let history = state.history.lock().await;
+                                    history.save_reply_vector(
+                                        &comment.comment_id,
+                                        &config.ai.embedding.model,
+                                        &vector,
+                                    );
+                                }
+                                Ok(None) => {}
+                                Err(e) => state
+                                    .send_log("WARN", &format!("保存语义去重向量失败: {}", e)),
+                            }
+                        }
+                        Err(e) => state.send_log(
+                            "DEBUG",
+                            &format!("语义去重未启用（配置不完整）: {}", e),
+                        ),
+                    }
+                }
+
                 state.rate_limiter.record_success();
                 processed_count += 1;
                 budget.consume();

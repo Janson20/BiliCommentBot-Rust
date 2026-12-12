@@ -120,6 +120,24 @@ daily_token_budget = 0
 input_price_per_million = 0.0
 output_price_per_million = 0.0
 
+[ai.embedding]
+# 语义去重：用 embedding 余弦相似度判断「新回复是不是又在说同一句话」。
+# 关闭时按字符二元组（Jaccard）比对；开启后改用 OpenAI 兼容的 /embeddings。
+# 任何失败（未配置、超时、维度不一致）都会自动退回字符比对，不影响回复。
+enabled = false
+# 端点根地址，程序会自动拼接 /embeddings。
+# 留空时：Ollama 用 {ollama.base_url}/v1，OpenAI 兼容端点沿用其地址，
+# DeepSeek 没有 embedding 接口，必须显式填写（例如 SiliconFlow、智谱等）。
+base_url = ""
+# 独立 API Key，留空则沿用当前 provider 的 Key。
+api_key = ""
+# 向量模型，例如 text-embedding-3-small、bge-m3、nomic-embed-text。
+model = "text-embedding-3-small"
+# 余弦相似度阈值（0~1）：超过即视为重复并重写一次。0 = 关闭语义去重。
+threshold = 0.87
+# 每次比对取多少条近期回复向量。
+candidates = 24
+
 [reply]
 # 自动回复总开关。关闭后机器人只抓取不回复。
 enabled = true
@@ -151,6 +169,22 @@ chained_reply_enabled = true
 max_reply_depth = 3
 # 预览模式：走完整流程生成回复并写日志，但不实际发表、不记录历史。
 dry_run = false
+
+[reply.memory]
+# 常客记忆：把与同一位用户最近的「他留言 / 你回复」注入提示词，
+# 让回复能接上前文或称呼。只读本地历史库，不额外调用模型。
+enabled = true
+# 注入最近多少条往来（0 = 不注入）。
+count = 3
+# 每条评论 / 回复各自截断的字符数，控制上下文体积。
+max_chars = 100
+
+[reply.self_check]
+# 回复自检：发表前让模型给自己的回复打 0~100 分，低于 min_score
+# 时直接采用它给出的改写版本。每次生成会多一次调用，默认关闭。
+enabled = false
+# 低于该分数才采用改写版本。
+min_score = 70
 
 [reply.ai_guard]
 # AI 安全门：要求模型输出结构化 JSON 决策，广告/引战/敏感/无意义评论直接跳过。
