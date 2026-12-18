@@ -36,6 +36,7 @@ C:\Users\<你的用户名>\AppData\Roaming\BiliCommentBot-RS\
 | `video_cache.json` | 投稿视频列表缓存 | 否 |
 | `app.lock` | 单实例锁文件，进程退出即释放 | 否 |
 | `logs\bot.log` | 运行日志，超过 5MB 轮转为 `bot.log.1` | 是（日志可能带 UID 与回复正文） |
+| `updates\` | 自动更新下载的安装包缓存，由 SHA-256 校验；清空数据时一并移入回收站 | 否 |
 | `history.json` / `history.json.bak` | 旧版 JSON 历史，首次启动会迁移进 `history.db` | 是 |
 
 `history.db` 里的表：

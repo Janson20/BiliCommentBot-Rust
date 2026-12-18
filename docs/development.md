@@ -64,7 +64,8 @@ flowchart LR
         L[lib: api / stores / router / setup]
     end
     subgraph BE[Rust 后端]
-        C[commands.rs: 31 个 Tauri 命令]
+        C[commands.rs: 35 个 Tauri 命令]
+        U[updater*.rs: 自动更新]
         B[bot.rs: 主循环]
         A[ai.rs + prompt.rs]
         D[启动与系统集成]
@@ -79,6 +80,7 @@ flowchart LR
     L -- invoke / event --> C
     C --> B
     C --> H
+    C --> U
     B --> A
     B --> BI
     B --> H
@@ -89,7 +91,7 @@ flowchart LR
 | 模块 | 职责 |
 | --- | --- |
 | `src-tauri/src/main.rs` | 启动流程：旧数据迁移、日志初始化、托盘、单实例锁、窗口显隐、自动启动机器人 |
-| `commands.rs` | 前后端唯一接口，31 个 `#[tauri::command]`（含 AI 试跑 `preview_ai_reply`） |
+| `commands.rs` | 前后端唯一接口，35 个 `#[tauri::command]`（含 AI 试跑 `preview_ai_reply` 与自动更新命令） |
 | `bot.rs` | 主循环编排：拉视频 → 拉评论 → 过滤 → AI → 发表 → 落库，处理每轮预算与配置热更新 |
 | `config.rs` | TOML 解析（`RawConfig` 保留未知字段）与运行时配置 |
 | `ai.rs` / `prompt.rs` | 统一 AI 调度、回退、安全门、常客记忆注入、相似度去重、回复自检、用量统计；提示词构建与注入防护 |
@@ -104,6 +106,7 @@ flowchart LR
 | `paths.rs` | 数据目录解析与旧数据迁移 |
 | `logger.rs` | 文件日志、级别热更新、5MB 轮转 |
 | `desktop.rs` / `autostart.rs` / `single_instance.rs` | 托盘与关窗行为、注册表自启、单实例文件锁 |
+| `updater.rs` / `updater_remote.rs` / `updater_download.rs` | 自动更新状态机、GitHub Releases 检查与 SHA-256 校验、gh-proxy.com 优先下载（失败回退 GitHub 直连）与安装程序启动 |
 | `src-tauri/capabilities/default.json` | Tauri 2 权限声明：只允许主窗口监听事件、选择目录和打开外部链接（替代 v1 allowlist） |
 | `src/pages/*.svelte` | 七个页面；`src/lib/api.js` 封装全部 `invoke` 调用 |
 | `src-tauri/config.example.toml` | 带注释的配置参考，不含任何凭证 |
@@ -122,14 +125,14 @@ python release.py 1.1.0             # 正式发版
 1. 校验版本号为 `x.y.z`、工作区干净、tag 不存在、`origin` 已配置；
 2. 同步 `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、`src/pages/Settings.svelte` 的版本号；
 3. 提交 `chore: bump version to x.y.z`、打 `vx.y.z` tag、推送；
-4. tag 触发 `release.yml`：安装 WiX、构建 MSI 与 NSIS、按约定式提交生成 Release 说明并上传产物。
+4. tag 触发 `release.yml`：安装 WiX、构建 MSI 与 NSIS、生成 `SHA256SUMS.txt` 校验文件、按约定式提交生成 Release 说明并上传产物。
 
 ## CI
 
 | 工作流 | 触发 | 内容 |
 | --- | --- | --- |
 | `ci.yml` | push 到 `main`、PR、手动 | Node 20 + Rust stable：`npm ci` → `npm run build` → `cargo clippy --all-targets -- -D warnings` → `cargo test` → 校验运行时数据文件未被跟踪 |
-| `release.yml` | 推送 `v*` tag | Windows 构建并发布，附带 MSI 与 NSIS 安装包 |
+| `release.yml` | 推送 `v*` tag | Windows 构建并发布，附带 MSI、NSIS 安装包与 `SHA256SUMS.txt` 校验文件 |
 
 ## 提交约定
 

@@ -56,3 +56,9 @@ export const setAutostart = (enabled) => invoke("set_autostart", { enabled });
 export const getDataFiles = () => invoke("get_data_files");
 // clear_all_data → { trashed, total, errors, data_dir, files }
 export const clearAllData = () => invoke("clear_all_data");
+
+// ── 自动更新 ──
+export const getUpdateStatus = () => invoke("get_update_status");
+export const checkForUpdate = () => invoke("check_for_update");
+export const downloadUpdate = () => invoke("download_update");
+export const installUpdate = () => invoke("install_update");

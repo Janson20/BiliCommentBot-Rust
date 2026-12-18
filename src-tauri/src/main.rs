@@ -23,6 +23,9 @@ mod prompt;
 mod rate_limiter;
 mod reply;
 mod single_instance;
+mod updater;
+mod updater_download;
+mod updater_remote;
 mod video_fetcher;
 
 use std::sync::Arc;
@@ -197,6 +200,8 @@ fn main() {
             app.manage(app_config);
             app.manage(bot_state.clone());
             app.manage(desktop::DesktopState::default());
+            let update_state = Arc::new(updater::UpdateState::new());
+            app.manage(update_state.clone());
 
             // 系统托盘：左键显示主窗口，右键菜单提供「显示主窗口 / 启动 / 停止 / 立即检查 / 退出程序」
             desktop::build_tray(app)?;
@@ -221,6 +226,9 @@ fn main() {
 
             // 配置里记着已开启开机自启时，刷新注册表项以指向当前 exe 路径
             autostart::sync_if_enabled(autostart_enabled);
+
+            // 启动后延迟自动检查更新（安装版且未关闭 [app] auto_update 时）
+            updater::spawn_auto_check(app.handle().clone(), update_state);
 
             // 启动即运行：配置完整且允许自动启动时，直接开始工作，
             // 否则「开机自启」只会拉起托盘图标而机器人并不干活。
@@ -271,6 +279,10 @@ fn main() {
             commands::get_data_files,
             commands::get_autostart_status,
             commands::set_autostart,
+            commands::get_update_status,
+            commands::check_for_update,
+            commands::download_update,
+            commands::install_update,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

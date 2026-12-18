@@ -11,6 +11,7 @@ use crate::config::{AiProvider, AppConfig};
 use crate::cookie::{CookieVerifyResult, QrGenerateResult};
 use crate::history::HistoryEntry;
 use crate::paths;
+use crate::updater::{self, UpdateState, UpdateStatus};
 use crate::video_fetcher::VideoInfo;
 
 // ════════════════════════════════════════════════════════════════
@@ -1093,6 +1094,7 @@ fn managed_data_paths(cache_file: &str) -> Vec<PathBuf> {
     }
 
     out.push(dir.join(paths::LOG_DIR_NAME));
+    out.push(paths::updates_dir());
     out.push(dir.join(crate::single_instance::LOCK_FILE_NAME));
     out.retain(|p| p.starts_with(&dir));
     out
@@ -1231,6 +1233,41 @@ pub async fn clear_all_data(
     }
 
     Ok(result)
+}
+
+// ════════════════════════════════════════════════════════════════
+//  自动更新
+// ════════════════════════════════════════════════════════════════
+
+#[tauri::command]
+pub async fn get_update_status(
+    state: State<'_, Arc<UpdateState>>,
+) -> Result<UpdateStatus, String> {
+    Ok(updater::get_status(state.inner()).await)
+}
+
+#[tauri::command]
+pub async fn check_for_update(
+    app: tauri::AppHandle,
+    state: State<'_, Arc<UpdateState>>,
+) -> Result<UpdateStatus, String> {
+    updater::check_for_update(&app, state.inner()).await
+}
+
+#[tauri::command]
+pub async fn download_update(
+    app: tauri::AppHandle,
+    state: State<'_, Arc<UpdateState>>,
+) -> Result<UpdateStatus, String> {
+    updater::download_update(&app, state.inner()).await
+}
+
+#[tauri::command]
+pub async fn install_update(
+    app: tauri::AppHandle,
+    state: State<'_, Arc<UpdateState>>,
+) -> Result<UpdateStatus, String> {
+    updater::install_update(&app, state.inner()).await
 }
 
 #[cfg(test)]

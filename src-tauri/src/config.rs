@@ -631,6 +631,9 @@ pub struct AppUiConfig {
     /// 开机自启只负责把程序拉起来，没有这一项就等于"开机自启但机器人不工作"。
     #[serde(default = "default_true")]
     pub auto_start_bot: bool,
+    /// 启动时自动检查并下载更新；关闭后仍可在「系统设置」手动检查
+    #[serde(default = "default_true")]
+    pub auto_update: bool,
     /// 是否已完成首次配置向导；完成后不再自动弹出向导
     #[serde(default)]
     pub setup_complete: bool,
@@ -642,6 +645,7 @@ impl Default for AppUiConfig {
             autostart: false,
             close_action: default_close_action(),
             auto_start_bot: true,
+            auto_update: true,
             setup_complete: false,
         }
     }

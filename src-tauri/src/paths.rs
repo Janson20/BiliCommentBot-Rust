@@ -43,6 +43,9 @@ pub const DATA_FILES: &[&str] = &[
 /// 日志子目录名
 pub const LOG_DIR_NAME: &str = "logs";
 
+/// 更新包缓存子目录名
+pub const UPDATES_DIR_NAME: &str = "updates";
+
 static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
 
 /// 用户数据目录。首次调用时会尝试创建。
@@ -102,6 +105,11 @@ pub fn cookie_file() -> PathBuf {
 /// 历史数据库路径
 pub fn history_db() -> PathBuf {
     data_dir().join("history.db")
+}
+
+/// 自动更新安装包缓存目录
+pub fn updates_dir() -> PathBuf {
+    data_dir().join(UPDATES_DIR_NAME)
 }
 
 /// 把配置里的（可能为相对的）路径解析到数据目录下；绝对路径原样返回。

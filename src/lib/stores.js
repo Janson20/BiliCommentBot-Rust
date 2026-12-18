@@ -34,6 +34,18 @@ export const loginStatus = writable({ loggedIn: false, uname: null, uid: null })
 
 // ── 通知消息 ──
 export const toast = writable(null); // {type: 'info'|'error'|'success', text}
+
+// ── 自动更新状态（由后端 update-status 事件推送） ──
+export const updateStatus = writable({
+  current_version: "",
+  phase: "idle",
+  update: null,
+  progress: null,
+  error: null,
+  mirror: null,
+  checked_at: null,
+  can_install: false,
+});
 let toastTimer;
 export function showToast(type, text) {
   toast.set({ type, text });

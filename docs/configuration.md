@@ -281,6 +281,7 @@ AI 安全门要求模型输出结构化 JSON 决策，广告、引战、敏感�
 | `autostart` | `false` | 开机自启，写入当前用户注册表 `Run` 项，无需管理员权限 |
 | `close_action` | `ask` | 关闭主窗口时：`ask` 每次询问 / `tray` 最小化到托盘 / `exit` 直接退出 |
 | `auto_start_bot` | `true` | 配置完整（已登录 + 已配置 AI）时启动即开始运行机器人 |
+| `auto_update` | `true` | 安装版启动时自动检查并下载更新（优先 `gh-proxy.com`，失败回退 GitHub 直连）；关闭后仍可在「系统设置 → 软件更新」手动检查 |
 | `setup_complete` | `false` | 是否已完成首次配置向导 |
 
 ## 相关文档

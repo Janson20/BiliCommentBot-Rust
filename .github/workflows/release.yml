@@ -62,6 +62,24 @@ jobs:
             exit 1
           fi
 
+      - name: Generate SHA-256 checksums
+        id: checksums
+        shell: pwsh
+        run: |
+          $msi = "${{ steps.artifacts.outputs.msi }}"
+          $nsis = "${{ steps.artifacts.outputs.nsis }}"
+          $lines = @()
+          foreach ($file in @($msi, $nsis)) {
+            if (-not $file) { continue }
+            $hash = (Get-FileHash -Path $file -Algorithm SHA256).Hash.ToLowerInvariant()
+            $lines += "$hash  $(Split-Path -Path $file -Leaf)"
+          }
+          $dir = if ($msi) { Split-Path -Path $msi -Parent } else { Split-Path -Path $nsis -Parent }
+          $out = Join-Path $dir "SHA256SUMS.txt"
+          [System.IO.File]::WriteAllLines($out, $lines, (New-Object System.Text.UTF8Encoding($false)))
+          echo "checksums=$out" >> $env:GITHUB_OUTPUT
+          Get-Content $out
+
       - name: Generate changelog from conventional commits
         id: changelog
         uses: mikepenz/release-changelog-builder-action@v4
@@ -78,6 +96,7 @@ jobs:
           files: |
             ${{ steps.artifacts.outputs.msi }}
             ${{ steps.artifacts.outputs.nsis }}
+            ${{ steps.checksums.outputs.checksums }}
           fail_on_unmatched_files: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

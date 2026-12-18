@@ -11,8 +11,11 @@
     getDataFiles,
     getAutostartStatus,
     setAutostart,
+    checkForUpdate,
+    downloadUpdate,
+    installUpdate,
   } from "../lib/api.js";
-  import { showToast } from "../lib/stores.js";
+  import { showToast, updateStatus } from "../lib/stores.js";
 
   let pwdInput = "";
   let pwdConfirm = "";
@@ -89,6 +92,27 @@
   let autoStartBot = true;      // app.auto_start_bot，默认 true
   let autoStartBusy = false;
 
+  // ── 自动更新 ──
+  let updateBusy = false;
+  let autoUpdate = true;        // app.auto_update，默认 true
+  let autoUpdateBusy = false;
+
+  $: update = $updateStatus;
+  $: updatePhase = update.phase || "idle";
+  $: updateInfo = update.update || null;
+  $: updateProgress = update.progress || null;
+  $: updateMirrorLabel =
+    update.mirror === "gh-proxy.com"
+      ? "gh-proxy.com 镜像"
+      : update.mirror === "github.com"
+        ? "GitHub 直连"
+        : "";
+  $: updatePercent =
+    updateProgress?.percent != null
+      ? Math.max(0, Math.min(100, Math.round(updateProgress.percent)))
+      : null;
+  $: updatePhaseBusy = ["checking", "downloading", "installing"].includes(updatePhase);
+
   const CLOSE_ACTION_LABELS = {
     ask: "每次询问",
     tray: "最小化到托盘",
@@ -104,6 +128,7 @@
       pwdConfirm = "";
       closeAction = cfg.app?.close_action || "ask";
       autoStartBot = cfg.app?.auto_start_bot !== false;   // 缺省视为开启
+      autoUpdate = cfg.app?.auto_update !== false;        // 缺省视为开启
     } catch (_) {}
 
     // 开机自启状态以后端（注册表）为准
@@ -161,6 +186,101 @@
       showToast("error", "保存失败: " + err);
     }
     autoStartBusy = false;
+  }
+
+  async function toggleAutoUpdate(e) {
+    const next = e.target.checked;
+    const prev = autoUpdate;
+    autoUpdate = next;
+    autoUpdateBusy = true;
+    try {
+      const cfg = await getConfig();
+      if (!cfg.app) cfg.app = {};
+      cfg.app.auto_update = next;
+      await saveConfig(cfg);
+      showToast(
+        "success",
+        next
+          ? "已开启：下次启动自动检查并下载更新"
+          : "已关闭：仍可在本页手动检查更新"
+      );
+    } catch (err) {
+      autoUpdate = prev;
+      showToast("error", "保存失败: " + err);
+    }
+    autoUpdateBusy = false;
+  }
+
+  function describeUpdatePhase(status) {
+    const phase = status?.phase || "idle";
+    const version = status?.update?.version ? ` v${status.update.version}` : "";
+    switch (phase) {
+      case "checking":
+        return "正在检查更新...";
+      case "up_to_date":
+        return "当前已是最新版本";
+      case "available":
+        return `发现新版本${version}`;
+      case "downloading":
+        return `正在下载更新${version}...`;
+      case "ready":
+        return `新版本${version}已下载并通过校验`;
+      case "installing":
+        return `正在启动安装程序${version}...`;
+      case "error":
+        return "检查更新失败";
+      default:
+        return "尚未检查更新";
+    }
+  }
+
+  async function handleCheckUpdate() {
+    if (updateBusy || updatePhaseBusy) return;
+    updateBusy = true;
+    try {
+      const status = await checkForUpdate();
+      if (status?.phase === "up_to_date") {
+        showToast("success", "当前已是最新版本");
+      } else if (status?.phase === "available") {
+        showToast("info", `发现新版本 v${status.update?.version || ""}`);
+      }
+    } catch (e) {
+      showToast("error", "检查更新失败: " + e);
+    }
+    updateBusy = false;
+  }
+
+  async function handleDownloadUpdate() {
+    if (updateBusy || updatePhaseBusy) return;
+    updateBusy = true;
+    try {
+      await downloadUpdate();
+      showToast("success", "更新包已下载并通过校验，可以重启安装");
+    } catch (e) {
+      showToast("error", "下载更新失败: " + e);
+    }
+    updateBusy = false;
+  }
+
+  async function handleInstallUpdate() {
+    if (updateBusy || updatePhaseBusy) return;
+    updateBusy = true;
+    try {
+      await installUpdate();
+      showToast("info", "正在重启并安装更新...");
+    } catch (e) {
+      showToast("error", "安装更新失败: " + e);
+      updateBusy = false;
+    }
+  }
+
+  async function handleOpenRelease() {
+    if (!updateInfo?.release_url) return;
+    try {
+      await openUrl(updateInfo.release_url);
+    } catch (e) {
+      showToast("error", "打开发布页面失败: " + e);
+    }
   }
 
   async function changeCloseAction(e) {
@@ -333,6 +453,89 @@
     「每次询问」会在点击窗口关闭按钮时弹出系统对话框，可选择最小化到托盘或退出程序。<br />
     最小化到托盘后机器人继续在后台运行：左键单击托盘图标可重新打开窗口，右键菜单可退出程序。
   </p>
+</div>
+
+<div class="section">
+  <h2>软件更新</h2>
+  <p class="desc">启动时自动检查并下载更新；安装包下载优先使用 gh-proxy.com 镜像，失败时回退 GitHub 直连，安装前会校验 SHA-256。</p>
+  <div class="update-box">
+    <div class="update-summary">
+      <span class="update-current">当前版本 v{update.current_version || "—"}</span>
+      <span class="status-text {updatePhase === 'ready' ? 'update-ready' : ''}">{describeUpdatePhase(update)}</span>
+    </div>
+
+    {#if updatePhase === "downloading"}
+      <div class="progress-track">
+        <div class="progress-fill" style="width: {updatePercent ?? 0}%"></div>
+      </div>
+      <div class="update-meta">
+        <span>{updatePercent !== null ? updatePercent + "%" : formatSize(updateProgress?.downloaded)}</span>
+        {#if updateProgress?.total}
+          <span>{formatSize(updateProgress.downloaded)} / {formatSize(updateProgress.total)}</span>
+        {/if}
+        {#if updateMirrorLabel}<span>来源：{updateMirrorLabel}</span>{/if}
+      </div>
+    {/if}
+
+    {#if updatePhase === "ready" && updateMirrorLabel}
+      <p class="hint update-note">安装包已通过 SHA-256 校验，下载来源：{updateMirrorLabel}</p>
+    {/if}
+
+    {#if updateInfo}
+      <div class="release-meta">
+        <span>{updateInfo.name}</span>
+        {#if updateInfo.published_at}<span>发布于 {updateInfo.published_at.slice(0, 10)}</span>{/if}
+        <span>
+          安装包：{updateInfo.asset_name}{#if updateInfo.asset_size > 0}（{formatSize(updateInfo.asset_size)}）{/if}
+        </span>
+      </div>
+      {#if updateInfo.notes}
+        <pre class="release-notes">{updateInfo.notes}</pre>
+      {/if}
+    {/if}
+
+    {#if update.error}
+      <p class="error-text update-error">{update.error}</p>
+    {/if}
+
+    {#if !update.can_install && updatePhase !== "idle"}
+      <p class="hint update-note">当前运行方式不支持自动安装（仅 MSI / NSIS 安装版可用），请打开发布页面手动下载安装包。</p>
+    {/if}
+
+    <div class="form-row update-actions">
+      <button class="btn-secondary" on:click={handleCheckUpdate} disabled={updateBusy || updatePhaseBusy}>
+        {updatePhase === "checking" ? "检查中..." : "检查更新"}
+      </button>
+      {#if update.can_install && updatePhase === "available"}
+        <button class="btn-save" on:click={handleDownloadUpdate} disabled={updateBusy}>
+          {updateBusy ? "正在下载..." : update.error ? "重试下载" : "下载更新"}
+        </button>
+      {/if}
+      {#if update.can_install && updatePhase === "ready"}
+        <button class="btn-save" on:click={handleInstallUpdate} disabled={updateBusy}>
+          {updateBusy ? "正在启动..." : "重启并安装"}
+        </button>
+      {/if}
+      {#if updateInfo?.release_url}
+        <button class="btn-secondary" on:click={handleOpenRelease}>打开发布页面</button>
+      {/if}
+    </div>
+  </div>
+
+  <label class="switch-row mt" class:disabled={autoUpdateBusy}>
+    <input
+      type="checkbox"
+      checked={autoUpdate}
+      disabled={autoUpdateBusy}
+      on:change={toggleAutoUpdate}
+    />
+    <span class="switch-text">
+      启动时自动检查并下载更新
+      <span class="hint">
+        发现新版本后自动下载并校验，完成后在界面提醒你重启安装；关闭后仍可在此手动检查
+      </span>
+    </span>
+  </label>
 </div>
 
 {#if showClearConfirm}
@@ -563,4 +766,39 @@
   .success-text { color: #27ae60; font-size: 0.82rem; }
   .error-text { color: #e74c3c; font-size: 0.82rem; }
   .warn-text { color: #f39c12; font-size: 0.78rem; }
+
+  /* ── 软件更新 ── */
+  .update-box {
+    background: #16213e; border: 1px solid #1e3a5f; border-radius: 8px;
+    padding: 14px; max-width: 760px;
+  }
+  .update-summary {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    gap: 8px; margin-bottom: 8px;
+  }
+  .update-current { color: #e0e8f0; font-size: 0.88rem; font-weight: 600; }
+  .update-ready { color: #27ae60; }
+  .update-note { margin-top: 8px; line-height: 1.6; }
+  .update-meta {
+    display: flex; flex-wrap: wrap; gap: 10px; margin-top: 6px;
+    color: #5a7a9a; font-size: 0.78rem;
+  }
+  .progress-track {
+    height: 8px; border-radius: 4px; overflow: hidden;
+    background: #0d1b2a; border: 1px solid #1e3a5f;
+  }
+  .progress-fill { height: 100%; background: #00b4d8; transition: width 0.2s linear; }
+  .release-meta {
+    display: flex; flex-wrap: wrap; gap: 12px; margin-top: 10px;
+    color: #8aa0b8; font-size: 0.78rem; word-break: break-word;
+  }
+  .release-notes {
+    margin-top: 8px; padding: 10px 12px; border-radius: 6px;
+    background: #0d1b2a; border: 1px solid #1e3a5f; color: #b0c4de;
+    font-family: inherit; font-size: 0.78rem; line-height: 1.6;
+    white-space: pre-wrap; word-break: break-word;
+    max-height: 180px; overflow-y: auto;
+  }
+  .update-error { margin-top: 8px; line-height: 1.6; word-break: break-word; }
+  .update-actions { flex-wrap: wrap; margin-top: 12px; }
 </style>

@@ -253,5 +253,8 @@ autostart = false
 close_action = "ask"
 # 启动时若配置完整（已登录 + 已配置 AI），是否自动开始运行机器人。
 auto_start_bot = true
+# 启动时自动检查并下载更新；安装包优先经 gh-proxy.com 镜像下载，失败回退 GitHub 直连。
+# 关闭后仍可在「系统设置 → 软件更新」手动检查。
+auto_update = true
 # 是否已完成首次配置向导。
 setup_complete = false

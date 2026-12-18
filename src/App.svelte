@@ -4,6 +4,7 @@
 
   import Sidebar from "./components/Sidebar.svelte";
   import Toast from "./components/Toast.svelte";
+  import UpdateBanner from "./components/UpdateBanner.svelte";
   import Dashboard from "./pages/Dashboard.svelte";
   import Login from "./pages/Login.svelte";
   import Config from "./pages/Config.svelte";
@@ -19,9 +20,16 @@
     loginStatus,
     videos,
     showToast,
+    updateStatus,
   } from "./lib/stores.js";
   import { currentRoute, navigate } from "./lib/router.js";
-  import { verifyCookie, getConfig, getBotStatus, verifyPassword } from "./lib/api.js";
+  import {
+    verifyCookie,
+    getConfig,
+    getBotStatus,
+    verifyPassword,
+    getUpdateStatus,
+  } from "./lib/api.js";
   import { isAiConfigured, isLoggedIn, needsSetupWizard } from "./lib/setup.js";
 
   // null = 尚在检测（显示加载页，避免已配置用户看到向导闪现）
@@ -29,6 +37,7 @@
   let route = "/";           // 本地变量，绑定 store
   let unsubRoute = null;    // store 订阅取消函数
   let unlistenFn = null;    // event 取消函数
+  let unlistenUpdateFn = null; // 更新状态事件取消函数
 
   // 密码锁屏
   let locked = false;
@@ -93,6 +102,14 @@
       }
     }).then((fn) => { unlistenFn = fn; });
 
+    listen("update-status", (event) => {
+      if (event.payload) updateStatus.set(event.payload);
+    }).then((fn) => { unlistenUpdateFn = fn; });
+
+    getUpdateStatus()
+      .then((status) => { if (status) updateStatus.set(status); })
+      .catch(() => {});
+
     // 后台加载配置 → 决定是否显示新手向导
     // 首次使用条件：AI 未配置好，或未登录 B 站（且此前未完成过向导）
     (async () => {
@@ -144,6 +161,7 @@
   onDestroy(() => {
     if (unsubRoute) unsubRoute();
     if (unlistenFn) unlistenFn();
+    if (unlistenUpdateFn) unlistenUpdateFn();
   });
 
   function handleWizardDone() {
@@ -205,6 +223,7 @@
   <div class="app-layout">
     <Sidebar />
     <div class="main-content">
+      <UpdateBanner />
       {#if alertInfo}
         <div class="alert-banner" class:error={alertInfo.level === "error"} role="alert">
           <span class="alert-badge">{alertInfo.level === "error" ? "错误" : "警告"}</span>
