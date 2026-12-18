@@ -5,6 +5,16 @@
 
 ## Unreleased
 
+### 框架升级到 Tauri 2（2026-12）
+
+- 桌面框架由 Tauri 1.6 升级到 Tauri 2.13：系统托盘改用 `TrayIconBuilder` / `MenuItem` API，
+  关窗询问与单实例提示改用官方 `dialog` 插件，打开外部链接迁移到官方 `opener` 插件，
+  窗口查找改为 `get_webview_window`，前端 `invoke` 改从 `@tauri-apps/api/core` 导入。
+- 新增 `src-tauri/capabilities/default.json`，用 Tauri 2 权限能力替代 v1 allowlist：
+  只允许主窗口监听后端事件、选择目录和打开外部链接。
+- 最低 Rust 版本提升到 1.94（Tauri 2.13 与 dialog 插件 2.9 的要求）；发布工作流改用项目内的
+  Tauri 2 CLI，不再额外安装 `tauri-cli` 1.6，发布环境 Node.js 统一为 20。
+
 ### 评论获取修复（2026-12）
 
 - 主评论改为使用网页端当前的 `/x/v2/reply/main` 游标分页接口（旧 `/x/v2/reply`

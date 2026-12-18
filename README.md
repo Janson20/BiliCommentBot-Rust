@@ -4,7 +4,7 @@
 
 <h1 align="center">BiliCommentBot-RS</h1>
 
-<p align="center"><strong>B站评论自动回复机器人，Rust + Tauri 桌面应用，模型可跑在云端也可以跑在本机。</strong></p>
+<p align="center"><strong>B站评论自动回复机器人，Rust + Tauri 2 桌面应用，模型可跑在云端也可以跑在本机。</strong></p>
 
 <p align="center">
   <a href="https://github.com/Janson20/BiliCommentBot-Rust/actions/workflows/ci.yml"><img src="https://github.com/Janson20/BiliCommentBot-Rust/actions/workflows/ci.yml/badge.svg" alt="CI 状态"></a>
@@ -12,8 +12,8 @@
   <a href="https://github.com/Janson20/BiliCommentBot-Rust/releases"><img src="https://img.shields.io/github/downloads/Janson20/BiliCommentBot-Rust/total" alt="下载量"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="许可证 MIT"></a>
   <a href="https://github.com/Janson20/BiliCommentBot-Rust/releases"><img src="https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-lightgrey" alt="平台 Windows 10/11 x64"></a>
-  <a href="docs/development.md"><img src="https://img.shields.io/badge/rust-1.89%2B-orange" alt="Rust 1.89 及以上"></a>
-  <a href="https://tauri.app"><img src="https://img.shields.io/badge/Tauri-1.6-24C8DB" alt="Tauri 1.6"></a>
+  <a href="docs/development.md"><img src="https://img.shields.io/badge/rust-1.94%2B-orange" alt="Rust 1.94 及以上"></a>
+  <a href="https://tauri.app"><img src="https://img.shields.io/badge/Tauri-2.13-24C8DB" alt="Tauri 2.13"></a>
 </p>
 
 <p align="center">
@@ -39,7 +39,7 @@
 - **生成时判断**：AI 安全门要求模型输出结构化决策，广告、引战、敏感、无意义评论直接跳过，并给出风险与置信度；
 - **生成后校验**：与近期回复做相似度比对，过于相似就重写一次。
 
-整个应用是 Windows 原生桌面程序，不依赖 Docker、不需要开浏览器：安装包 NSIS 版 2.32 MB、MSI 版 3.16 MB（[v1.0.0 发布产物](https://github.com/Janson20/BiliCommentBot-Rust/releases/tag/v1.0.0)实测），前端产物 202 KB、gzip 后 56 KB，所有配置与历史都在本机 `%APPDATA%\BiliCommentBot-RS`。
+整个应用是 Windows 原生桌面程序，不依赖 Docker、不需要开浏览器：安装包 NSIS 版 2.79 MB、MSI 版 3.82 MB（Tauri 2.13 本地构建产物实测），前端脚本与样式约 205 KB、gzip 后约 59 KB，所有配置与历史都在本机 `%APPDATA%\BiliCommentBot-RS`。
 
 > [!NOTE]
 > 当前稳定版为 v1.0.0；`main` 分支含尚未发版的改动，逐条记录在 [CHANGELOG.md](CHANGELOG.md)。
@@ -97,8 +97,8 @@
 
 | 安装包 | 大小 | 说明 |
 | --- | --- | --- |
-| `BiliCommentBot-RS_<版本>_x64-setup.exe`（NSIS） | 约 2.3 MB | 推荐，安装快，自带卸载程序 |
-| `BiliCommentBot-RS_<版本>_x64_en-US.msi`（MSI） | 约 3.2 MB | 适合企业环境用组策略分发 |
+| `BiliCommentBot-RS_<版本>_x64-setup.exe`（NSIS） | 约 2.8 MB | 推荐，安装快，自带卸载程序 |
+| `BiliCommentBot-RS_<版本>_x64_en-US.msi`（MSI） | 约 3.8 MB | 适合企业环境用组策略分发 |
 
 系统要求：Windows 10 / 11 x64。界面依赖 WebView2 运行时：Windows 11 已内置，Windows 10 一般随 Microsoft Edge 预装；若提示缺失，装一次微软的 Evergreen Runtime 即可。
 
@@ -147,7 +147,7 @@ BV1xxxxxxxxx 获取到 42 条评论（含楼中楼）
 
 | 依赖 | 版本要求 |
 | --- | --- |
-| Rust | 1.89 或更高（`File::try_lock` 需要） |
+| Rust | 1.94 或更高（Tauri 2.13 与 dialog 插件需要） |
 | Node.js | 18 或更高 |
 | Visual Studio Build Tools | 需勾选「使用 C++ 的桌面开发」 |
 | WiX Toolset v3 | 仅打包 MSI 时需要 |
@@ -249,7 +249,7 @@ flowchart TD
 | 维度 | Python Web UI 版 | Rust Tauri 版 |
 | --- | --- | --- |
 | 启动方式 | `python main.py` 后开浏览器 | 双击 exe，系统托盘常驻 |
-| 安装包 | 需 Python 环境 / Docker | 2.3 MB（NSIS）/ 3.2 MB（MSI） |
+| 安装包 | 需 Python 环境 / Docker | 2.79 MB（NSIS）/ 3.82 MB（MSI） |
 | 后端运行时 | Python 解释器 | 无，静态编译进单个 exe |
 | 新增能力 | — | 配置向导、Ollama 本地模型、OpenAI 兼容端点、AI 安全门、用量预算、托盘与开机自启 |
 

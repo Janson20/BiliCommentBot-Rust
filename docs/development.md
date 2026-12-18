@@ -6,7 +6,7 @@
 
 | 依赖 | 版本 | 用途 |
 | --- | --- | --- |
-| Rust | 1.89 或更高 | `rust-version` 声明在 `src-tauri/Cargo.toml`；单实例锁用到 1.89 稳定的 `File::try_lock` |
+| Rust | 1.94 或更高 | `rust-version` 声明在 `src-tauri/Cargo.toml`；Tauri 2.13 与 `tauri-plugin-dialog` 2.9 要求 1.94（单实例锁用到的 `File::try_lock` 自 1.89 稳定） |
 | Node.js | 18 或更高 | 前端构建（Vite 5 + Svelte 4），CI 用 20 |
 | Visual Studio Build Tools | 含「使用 C++ 的桌面开发」 | MSVC 链接器与 Windows SDK |
 | WebView2 Runtime | — | Windows 11 内置、Windows 10 通常随 Edge 预装；缺失时界面无法渲染，装 Evergreen Runtime 即可 |
@@ -104,6 +104,7 @@ flowchart LR
 | `paths.rs` | 数据目录解析与旧数据迁移 |
 | `logger.rs` | 文件日志、级别热更新、5MB 轮转 |
 | `desktop.rs` / `autostart.rs` / `single_instance.rs` | 托盘与关窗行为、注册表自启、单实例文件锁 |
+| `src-tauri/capabilities/default.json` | Tauri 2 权限声明：只允许主窗口监听事件、选择目录和打开外部链接（替代 v1 allowlist） |
 | `src/pages/*.svelte` | 七个页面；`src/lib/api.js` 封装全部 `invoke` 调用 |
 | `src-tauri/config.example.toml` | 带注释的配置参考，不含任何凭证 |
 

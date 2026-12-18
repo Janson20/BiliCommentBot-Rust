@@ -12,11 +12,12 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use tauri::api::dialog::{MessageDialogBuilder, MessageDialogButtons, MessageDialogKind};
 use tauri::{
-    AppHandle, CustomMenuItem, GlobalWindowEvent, Manager, Runtime, SystemTray, SystemTrayEvent,
-    SystemTrayMenu, SystemTrayMenuItem, Window, WindowEvent,
+    menu::{Menu, MenuItem, PredefinedMenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    AppHandle, Manager, Runtime, Window, WindowEvent,
 };
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 use crate::bot::BotState;
 use crate::config::{AppConfig, CloseAction};
@@ -80,39 +81,65 @@ impl DesktopState {
 //  托盘
 // ════════════════════════════════════════════════════════════════
 
-/// 构建系统托盘（图标取自 tauri.conf.json 的 `tauri.systemTray.iconPath`）
-pub fn tray() -> SystemTray {
-    let menu = SystemTrayMenu::new()
-        .add_item(CustomMenuItem::new(TRAY_MENU_SHOW, "显示主窗口"))
-        .add_native_item(SystemTrayMenuItem::Separator)
-        .add_item(CustomMenuItem::new(TRAY_MENU_START, "启动机器人"))
-        .add_item(CustomMenuItem::new(TRAY_MENU_STOP, "停止机器人"))
-        .add_item(CustomMenuItem::new(TRAY_MENU_CHECK, "立即检查"))
-        .add_native_item(SystemTrayMenuItem::Separator)
-        .add_item(CustomMenuItem::new(TRAY_MENU_QUIT, "退出程序"));
+/// 构建系统托盘（图标使用 Tauri 从 `bundle.icon` 内嵌的默认窗口图标）
+///
+/// Tauri 2 将托盘菜单与事件回调统一到 [`TrayIconBuilder`]；右键菜单仍然保留，
+/// 左键与双击托盘图标只负责显示主窗口。
+pub fn build_tray<R: Runtime>(app: &tauri::App<R>) -> tauri::Result<()> {
+    let show = MenuItem::with_id(app, TRAY_MENU_SHOW, "显示主窗口", true, None::<&str>)?;
+    let sep_show = PredefinedMenuItem::separator(app)?;
+    let start = MenuItem::with_id(app, TRAY_MENU_START, "启动机器人", true, None::<&str>)?;
+    let stop = MenuItem::with_id(app, TRAY_MENU_STOP, "停止机器人", true, None::<&str>)?;
+    let check = MenuItem::with_id(app, TRAY_MENU_CHECK, "立即检查", true, None::<&str>)?;
+    let sep_actions = PredefinedMenuItem::separator(app)?;
+    let quit = MenuItem::with_id(app, TRAY_MENU_QUIT, "退出程序", true, None::<&str>)?;
+    let menu = Menu::with_items(
+        app,
+        &[&show, &sep_show, &start, &stop, &check, &sep_actions, &quit],
+    )?;
 
-    SystemTray::new().with_tooltip(TRAY_TOOLTIP).with_menu(menu)
+    let mut builder = TrayIconBuilder::with_id("main-tray")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .tooltip(TRAY_TOOLTIP)
+        .on_menu_event(|app, event| on_tray_menu_event(app, event.id.as_ref()))
+        .on_tray_icon_event(|tray, event| match event {
+            // 左键单击 / 双击托盘图标 = 打开主窗口（Tauri 2 不再提供独立托盘事件回调）
+            TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            }
+            | TrayIconEvent::DoubleClick {
+                button: MouseButton::Left,
+                ..
+            } => show_main_window(tray.app_handle()),
+            _ => {}
+        });
+
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone());
+    } else {
+        log::warn!("未找到默认窗口图标，托盘图标将使用系统默认图标");
+    }
+
+    builder.build(app)?;
+    log::debug!("系统托盘已创建");
+    Ok(())
 }
 
-/// 托盘事件分发
-pub fn on_tray_event<R: Runtime>(app: &AppHandle<R>, event: SystemTrayEvent) {
-    match event {
-        SystemTrayEvent::MenuItemClick { id, .. } => match id.as_str() {
-            TRAY_MENU_SHOW => show_main_window(app),
-            TRAY_MENU_START => start_bot_from_tray(app),
-            TRAY_MENU_STOP => stop_bot_from_tray(app),
-            TRAY_MENU_CHECK => trigger_check_from_tray(app),
-            TRAY_MENU_QUIT => {
-                log::info!("托盘菜单：退出程序");
-                quit_app(app);
-            }
-            other => log::debug!("未处理的托盘菜单项: {}", other),
-        },
-        // 左键 / 双击托盘图标 = 打开主窗口
-        SystemTrayEvent::LeftClick { .. } | SystemTrayEvent::DoubleClick { .. } => {
-            show_main_window(app)
+/// 托盘菜单事件分发
+fn on_tray_menu_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
+    match id {
+        TRAY_MENU_SHOW => show_main_window(app),
+        TRAY_MENU_START => start_bot_from_tray(app),
+        TRAY_MENU_STOP => stop_bot_from_tray(app),
+        TRAY_MENU_CHECK => trigger_check_from_tray(app),
+        TRAY_MENU_QUIT => {
+            log::info!("托盘菜单：退出程序");
+            quit_app(app);
         }
-        _ => {}
+        other => log::debug!("未处理的托盘菜单项: {}", other),
     }
 }
 
@@ -171,7 +198,7 @@ fn trigger_check_from_tray<R: Runtime>(app: &AppHandle<R>) {
 
 /// 显示并聚焦主窗口
 pub fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
-    if let Some(window) = app.get_window(MAIN_WINDOW) {
+    if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
@@ -182,7 +209,7 @@ pub fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
 
 /// 隐藏主窗口（最小化到托盘）
 pub fn hide_main_window<R: Runtime>(app: &AppHandle<R>) {
-    if let Some(window) = app.get_window(MAIN_WINDOW) {
+    if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
         let _ = window.hide();
     }
 }
@@ -206,12 +233,11 @@ pub fn quit_app<R: Runtime>(app: &AppHandle<R>) {
 // ════════════════════════════════════════════════════════════════
 
 /// 窗口事件处理器（注册到 `Builder::on_window_event`）
-pub fn on_window_event<R: Runtime>(event: GlobalWindowEvent<R>) {
-    let WindowEvent::CloseRequested { api, .. } = event.event() else {
+pub fn on_window_event<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
+    let WindowEvent::CloseRequested { api, .. } = event else {
         return;
     };
 
-    let window = event.window();
     let app = window.app_handle();
 
     // 已经确定要退出（托盘退出 / 清空数据）：放行关闭
@@ -234,11 +260,11 @@ pub fn on_window_event<R: Runtime>(event: GlobalWindowEvent<R>) {
     match action {
         CloseAction::Tray => {
             log::info!("关闭主窗口 → 最小化到系统托盘（配置：tray）");
-            hide_main_window(&app);
+            hide_main_window(app);
         }
         CloseAction::Exit => {
             log::info!("关闭主窗口 → 退出程序（配置：exit）");
-            quit_app(&app);
+            quit_app(app);
         }
         CloseAction::Ask => {
             let already_asking = app
@@ -256,12 +282,14 @@ pub fn on_window_event<R: Runtime>(event: GlobalWindowEvent<R>) {
 
 /// 弹出原生对话框，询问是「最小化到托盘」还是「退出程序」
 ///
-/// 使用 Tauri v1 的非阻塞对话框 API（内部另起线程弹窗），
+/// 使用 dialog 插件的非阻塞对话框 API（内部另起线程弹窗），
 /// 不会阻塞事件循环；对话框以主窗口为父窗口，居中显示。
 fn ask_close_action<R: Runtime>(window: Window<R>) {
-    let app = window.app_handle();
-    MessageDialogBuilder::new(DIALOG_TITLE, DIALOG_MESSAGE)
-        .buttons(MessageDialogButtons::OkCancelWithLabels(
+    let app = window.app_handle().clone();
+    app.dialog()
+        .message(DIALOG_MESSAGE)
+        .title(DIALOG_TITLE)
+        .buttons(MessageDialogButtons::OkCancelCustom(
             "最小化到托盘".into(),
             "退出程序".into(),
         ))

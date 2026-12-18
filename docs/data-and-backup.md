@@ -99,7 +99,7 @@ $env:BILICOMMENTBOT_DATA_DIR = "D:\BiliBot-data\ollama"
 - `.gitignore` 按文件名（不带根锚定）屏蔽 `config.toml`、`bilibili_cookie.json`、`history.db`、`video_cache.json`、`logs`、`*.log`；
 - CI 的 `ci.yml` 会遍历 `git ls-files`，一旦发现这些文件被跟踪就构建失败；
 - 手动填写 Cookie 时**先校验再落盘**，校验失败会完整回滚到原有凭证；
-- 前端只用 `invoke` / `event` / `dialog.open`，Tauri allowlist 收窄为 `shell.open`、`dialog.open`、`window.all`。
+- 前端只用 `invoke` / `event.listen` / `dialog.open` / `opener.openUrl`，Tauri 2 通过 `src-tauri/capabilities/default.json` 最小授权：`core:event:default`、`dialog:allow-open`、`opener:allow-open-url`、`opener:allow-default-urls`。
 
 另外注意：`config.toml` 与 `bilibili_cookie.json` 是明文存储的，任何能读你用户目录的进程都能拿到。
 共用电脑时请启用 `[auth]` 启动密码——它只挡住界面，不能保护磁盘上的文件。

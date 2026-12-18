@@ -620,9 +620,9 @@ mod tests {
         );
         assert_eq!(cm.cookies.get("SESSDATA").map(String::as_str), Some("abc"));
         assert_eq!(cm.cookies.get("bili_jct").map(String::as_str), Some("xyz"));
-        assert!(cm.cookies.get("Path").is_none());
-        assert!(cm.cookies.get("Domain").is_none());
-        assert!(cm.cookies.get("Expires").is_none());
+        assert!(!cm.cookies.contains_key("Path"));
+        assert!(!cm.cookies.contains_key("Domain"));
+        assert!(!cm.cookies.contains_key("Expires"));
 
         // 旧版 cookie 文件里可能已经存了属性，读取时同样要过滤。
         cm.cookies.insert("Path".into(), "/".into());

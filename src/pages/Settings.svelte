@@ -1,6 +1,6 @@
 <script>
   import { onMount } from "svelte";
-  import { open as openExternal } from "@tauri-apps/api/shell";
+  import { openUrl } from "@tauri-apps/plugin-opener";
   import {
     setPassword,
     checkOllama,
@@ -442,7 +442,7 @@
   <div class="about">
     <p>BiliCommentBot-RS v1.0.1</p>
     <p class="sub">Rust + Tauri + Svelte 构建 · Windows 桌面版</p>
-    <p class="sub">基于 <a href="https://github.com/Janson20/BiliCommentBot" on:click|preventDefault={() => openExternal("https://github.com/Janson20/BiliCommentBot")}>BiliCommentBot</a> 移植</p>
+    <p class="sub">基于 <a href="https://github.com/Janson20/BiliCommentBot" on:click|preventDefault={() => openUrl("https://github.com/Janson20/BiliCommentBot")}>BiliCommentBot</a> 移植</p>
   </div>
 </div>
 

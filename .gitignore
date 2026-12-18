@@ -3,6 +3,7 @@
 node_modules
 /dist
 /src-tauri/target
+/src-tauri/gen/schemas
 
 # ── 运行时数据（含登录凭证与 API Key，绝不提交）──
 # 注意：这里刻意不使用根锚定（/config.toml）。开发模式下程序的工作目录是

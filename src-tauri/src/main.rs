@@ -28,7 +28,8 @@ mod video_fetcher;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use tokio::sync::{Mutex, RwLock, broadcast};
-use tauri::Manager;
+use tauri::{Emitter, Manager};
+use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
 use crate::bot::{BotEvent, BotState};
 use crate::config::{AppConfig, LoggingConfig, RawConfig};
@@ -79,23 +80,22 @@ fn main() {
     );
 
     tauri::Builder::default()
-        // 系统托盘：左键显示主窗口，右键菜单提供「显示主窗口 / 退出程序」
-        .system_tray(desktop::tray())
-        .on_system_tray_event(desktop::on_tray_event)
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
         // 关闭主窗口时按配置询问 / 最小化到托盘 / 直接退出
         .on_window_event(desktop::on_window_event)
         .setup(|app| {
             // 单实例保护：两个实例会共用一个 history.db / cookie，互相抢着回复
             if !single_instance::acquire() {
                 log::warn!("检测到已有实例在运行，本次启动将退出");
-                let window = app.get_window("main");
-                let app_handle = app.handle();
-                tauri::api::dialog::blocking::message(
-                    window.as_ref(),
-                    "BiliCommentBot-RS",
-                    "程序已经在运行了。\n\n请查看系统托盘图标（右下角），或从托盘菜单选择「显示主窗口」。",
-                );
-                app_handle.exit(0);
+                let app_handle = app.handle().clone();
+                app.dialog()
+                    .message("程序已经在运行了。\n\n请查看系统托盘图标（右下角），或从托盘菜单选择「显示主窗口」。")
+                    .title("BiliCommentBot-RS")
+                    .kind(MessageDialogKind::Info)
+                    .show(move |_| {
+                        app_handle.exit(0);
+                    });
                 return Ok(());
             }
 
@@ -173,7 +173,7 @@ fn main() {
             });
 
             // 后台任务：广播 BotEvent 到 Tauri 窗口
-            let window = app.get_window("main");
+            let window = app.get_webview_window("main");
             let mut event_rx = event_tx.subscribe();
             if let Some(window) = window {
                 tauri::async_runtime::spawn(async move {
@@ -198,12 +198,15 @@ fn main() {
             app.manage(bot_state.clone());
             app.manage(desktop::DesktopState::default());
 
+            // 系统托盘：左键显示主窗口，右键菜单提供「显示主窗口 / 启动 / 停止 / 立即检查 / 退出程序」
+            desktop::build_tray(app)?;
+
             // 窗口显示策略：
             //  · 开机自启（命令行带 --minimized）→ 保持隐藏，静默运行在系统托盘
             //  · 正常启动 → 显示并聚焦主窗口
             // tauri.conf.json 中窗口默认 visible=false，由这里决定是否显示，
             // 这样开机自启时不会闪出窗口。
-            match app.get_window("main") {
+            match app.get_webview_window("main") {
                 Some(window) => {
                     if start_minimized {
                         let _ = window.hide();

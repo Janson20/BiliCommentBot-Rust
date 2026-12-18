@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/tauri";
+import { invoke } from "@tauri-apps/api/core";
 
 // ── 机器人 ──
 export const startBot = () => invoke("start_bot");

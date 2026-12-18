@@ -120,11 +120,11 @@ def update_package_json(version: str):
 
 
 def update_tauri_conf(version: str):
-    """更新 tauri.conf.json 中的 package.version 字段"""
+    """更新 tauri.conf.json 顶层的 version 字段"""
     path = ROOT / "src-tauri" / "tauri.conf.json"
     data = json.loads(path.read_text("utf-8"))
-    old = data["package"]["version"]
-    data["package"]["version"] = version
+    old = data["version"]
+    data["version"] = version
     path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", "utf-8")
     print(f"  tauri.conf.json: {old} -> {version}")
 
