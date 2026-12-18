@@ -10,14 +10,14 @@ use tokio::sync::{Mutex, RwLock, broadcast};
 use crate::ai::{self, AiAction};
 use crate::comment_fetcher::{self, Comment};
 use crate::config::{
-    KeywordFilterConfig, LengthFilterConfig, RawConfig, ReplyConfig, UserFilterConfig,
+    AppConfig, KeywordFilterConfig, LengthFilterConfig, RawConfig, ReplyConfig, UserFilterConfig,
 };
 use crate::cookie::CookieManager;
 use crate::history::HistoryManager;
 use crate::http_client;
 use crate::paths;
 use crate::prompt::MemoryExchange;
-use crate::rate_limiter::{RateLimiter, RetryPolicy};
+use crate::rate_limiter::{self, RateLimiter, RetryPolicy};
 use crate::reply;
 use crate::video_fetcher::{self, VideoInfo};
 
@@ -66,12 +66,18 @@ pub enum BotEvent {
 /// B站 评论的长度上限（按字符计），超出会被服务端拒绝，因此这里主动截断
 pub const MAX_REPLY_CHARS: usize = 1000;
 
+/// 单个视频从抓评论到处理完成的总超时（秒）
+const PER_VIDEO_TIMEOUT_SECS: u64 = 600;
+
 /// 连续失败达到该次数时提醒用户
 const FAILURE_ALERT_THRESHOLD: u32 = 5;
 
 /// 机器人共享状态（线程安全，Arc 包裹供 Tauri State + 后台任务共享）
 pub struct BotState {
     pub config: RwLock<RawConfig>,
+    /// 与 Tauri 命令共享的配置管理器：自动刷新 Cookie 后同步写回 config.toml，
+    /// 避免重启时旧 config.toml 覆盖掉刚刷新成功的 Cookie 文件。
+    pub app_config: AppConfig,
     pub history: Mutex<HistoryManager>,
     pub cookie_manager: Mutex<CookieManager>,
     pub running: AtomicBool,
@@ -90,6 +96,10 @@ pub struct BotState {
     pub last_cookie_check: Mutex<Option<Instant>>,
     /// 最近一次「AI 日预算用尽」提醒的日期（同一天只提醒一次）
     pub ai_budget_alert_day: Mutex<Option<String>>,
+    /// 串行化启动/停止状态切换，避免并发启动或停止请求被覆盖
+    pub lifecycle_lock: std::sync::Mutex<()>,
+    /// 串行化 `state.config` 与 `app_config` 的配置更新与落盘
+    pub config_update_lock: Mutex<()>,
 }
 
 impl BotState {
@@ -134,6 +144,42 @@ impl BotState {
             message: message.to_string(),
         });
     }
+
+    /// 更新 B站登录凭证并同时同步内存配置与 config.toml。
+    ///
+    /// 在 `config_update_lock` 内基于 `AppConfig` 的最新配置合并写入，
+    /// 避免自动刷新用旧快照覆盖用户刚保存的其他配置项。
+    pub async fn apply_credential_update(
+        &self,
+        cookie: &str,
+        refresh_token: &str,
+        uid: Option<&str>,
+    ) -> Result<RawConfig, String> {
+        let _guard = self.config_update_lock.lock().await;
+        let result = self.app_config.update(|cfg| {
+            cfg.bilibili.cookie = cookie.to_string();
+            cfg.bilibili.refresh_token = refresh_token.to_string();
+            if let Some(uid) = uid {
+                cfg.bilibili.uid = uid.to_string();
+            }
+        });
+        match result {
+            Ok(cfg) => {
+                *self.config.write().await = cfg.clone();
+                Ok(cfg)
+            }
+            Err(e) => {
+                // 落盘失败时仍然同步内存，保证本次运行继续使用新凭证
+                let mut cfg = self.config.write().await;
+                cfg.bilibili.cookie = cookie.to_string();
+                cfg.bilibili.refresh_token = refresh_token.to_string();
+                if let Some(uid) = uid {
+                    cfg.bilibili.uid = uid.to_string();
+                }
+                Err(e.to_string())
+            }
+        }
+    }
 }
 
 // ════════════════════════════════════════════════════════════════
@@ -142,7 +188,11 @@ impl BotState {
 
 /// 启动机器人。**命令与开机自启共用**这一入口，避免两处逻辑漂移。
 pub fn try_start(state: &Arc<BotState>) -> Result<(), String> {
-    if state.running.load(Ordering::Relaxed) {
+    let _lifecycle = state
+        .lifecycle_lock
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if state.running.load(Ordering::Acquire) {
         return Err("机器人已在运行中".into());
     }
     if !state.history_available {
@@ -152,8 +202,15 @@ pub fn try_start(state: &Arc<BotState>) -> Result<(), String> {
         );
     }
 
-    state.shutdown.store(false, Ordering::Relaxed);
-    state.running.store(true, Ordering::Relaxed);
+    // 锁内再次确认并原子置位，防止 UI 与托盘并发启动出两个主循环
+    if state
+        .running
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return Err("机器人已在运行中".into());
+    }
+    state.shutdown.store(false, Ordering::Release);
     start_bot(state.clone());
     let _ = state.event_tx.send(BotEvent::Status { running: true });
     state.send_log("INFO", "机器人已启动");
@@ -225,13 +282,16 @@ async fn bot_main_loop(state: Arc<BotState>) {
         round += 1;
         state.send_log("DEBUG", &format!("==== 第 {} 轮检查开始 ====", round));
 
-        // 检查配置热更新：排空所有待处理消息，只应用最新一条，
-        // 避免短时间内多次保存导致 rate_limiter 用到过期配置
-        let mut latest: Option<RawConfig> = None;
-        while let Ok(cfg) = reload_rx.try_recv() {
-            latest = Some(cfg);
+        // 检查配置热更新：排空所有待处理消息，避免短时间内多次保存导致
+        // rate_limiter 用到过期配置。实际生效的配置统一从 AppConfig 读取最新值，
+        // 防止通道里排队的旧消息覆盖后台刚同步的 Cookie 等字段。
+        let mut has_reload = false;
+        while reload_rx.try_recv().is_ok() {
+            has_reload = true;
         }
-        if let Some(new_config) = latest {
+        if has_reload {
+            let _guard = state.config_update_lock.lock().await;
+            let new_config = state.app_config.get();
             let rl = &new_config.rate_limit;
             state.rate_limiter.reconfigure(
                 rl.min_request_interval,
@@ -240,7 +300,6 @@ async fn bot_main_loop(state: Arc<BotState>) {
             );
             // 日志配置同样热更新（级别 / 文件 / 是否输出到控制台）
             crate::logger::apply(&new_config.logging);
-            // bot_state.config 已由 save_config 即时写入，此处仅兜底保证一致
             *state.config.write().await = new_config.clone();
             state.send_log("INFO", &format!(
                 "配置已热更新: AI={:?}, reply_enabled={}, check_interval={}s, max_process={}",
@@ -297,18 +356,32 @@ async fn bot_main_loop(state: Arc<BotState>) {
 
             if due {
                 let mut cm = state.cookie_manager.lock().await;
-                match cm.auto_refresh_if_needed().await {
+                let refresh_result = cm.auto_refresh_if_needed().await;
+                let refreshed_now = matches!(&refresh_result, Ok((true, _)));
+                match refresh_result {
                     Ok((refreshed, msg)) => {
                         if refreshed {
                             state.send_log("INFO", &format!("Cookie已自动刷新: {}", msg));
                         } else {
                             log::debug!("Cookie 状态检查: {}", msg);
                         }
-                        let _ = cm.save_to_file(&paths::cookie_file());
                     }
                     Err(e) => log::warn!("Cookie 状态检查失败: {}", e),
                 }
+                let _ = cm.save_to_file(&paths::cookie_file());
+                let refreshed_cookie = cm.get_cookie_str();
+                let refreshed_token = cm.refresh_token.clone();
                 drop(cm);
+                // 自动刷新成功后同步回 config.toml 与内存配置；否则重启时
+                // 启动流程会用 config.toml 里的旧 Cookie 覆盖刚刷新的文件。
+                if refreshed_now {
+                    if let Err(e) = state
+                        .apply_credential_update(&refreshed_cookie, &refreshed_token, None)
+                        .await
+                    {
+                        log::warn!("自动刷新 Cookie 后保存配置失败: {}", e);
+                    }
+                }
                 *state.last_cookie_check.lock().await = Some(Instant::now());
             } else {
                 log::debug!(
@@ -363,7 +436,7 @@ async fn bot_main_loop(state: Arc<BotState>) {
                     v
                 }
                 Err(e) => {
-                    state.send_log("ERROR", &format!("获取视频列表失败: {}", e));
+                    state.send_log("ERROR", &format!("获取视频列表失败: {:#}", e));
                     state.rate_limiter.record_failure();
                     if wait_for_next_round(
                         &state,
@@ -386,7 +459,9 @@ async fn bot_main_loop(state: Arc<BotState>) {
 
         for video in &videos {
             if state.shutdown.load(Ordering::Relaxed) {
-                return;
+                // 不能直接 return：必须让外层循环走到统一退出清理，
+                // 否则 running 会永远保持 true，界面卡在运行中且无法重新启动。
+                break;
             }
             if budget.exhausted() {
                 state.send_log(
@@ -405,16 +480,22 @@ async fn bot_main_loop(state: Arc<BotState>) {
                 videos_checked, videos.len(), video.title, video.bvid
             ));
 
-            // 单个视频整体超时，防止任何环节卡死整个机器人
+            // 单个视频整体超时，防止任何环节卡死整个机器人。
+            // 评论翻页与 AI 调用都受各自的超时/频率限制约束，这里留足余量：
+            // 10 条评论的 AI 生成 + 回复延时 + 翻页等待很容易超过 2 分钟。
             let video_result = tokio::time::timeout(
-                std::time::Duration::from_secs(120),
+                std::time::Duration::from_secs(PER_VIDEO_TIMEOUT_SECS),
                 async {
-                    state.rate_limiter.wait().await;
-
+                    // 评论接口必须带上登录 Cookie，否则 B站 未登录态会限制返回
+                    // （常见表现：只能拿到极少评论，甚至返回空列表被误判为「无评论」）。
+                    let comment_cookie = state.cookie_manager.lock().await.get_cookie_str();
                     state.send_log("DEBUG", &format!("请求评论: {} 页数上限={}", video.bvid, config.bilibili.max_comment_pages));
                     match comment_fetcher::get_video_comments(
                         &http_client,
                         &video.bvid,
+                        &comment_cookie,
+                        &state.rate_limiter,
+                        &state.shutdown,
                         config.bilibili.max_comment_pages,
                         config.reply.chained_reply_enabled,
                         config.reply.max_reply_depth,
@@ -437,8 +518,25 @@ async fn bot_main_loop(state: Arc<BotState>) {
                             .await;
                         }
                         Err(e) => {
-                            state.send_log("ERROR", &format!("获取评论失败 [{}]: {}", video.bvid, e));
-                            state.rate_limiter.record_failure();
+                            if rate_limiter::is_cancelled(&e)
+                                || state.shutdown.load(Ordering::Relaxed)
+                            {
+                                state.send_log(
+                                    "INFO",
+                                    &format!("收到停止请求，已取消获取评论 [{}]", video.bvid),
+                                );
+                            } else {
+                                state.send_log(
+                                    "ERROR",
+                                    &format!("获取评论失败 [{}]: {:#}", video.bvid, e),
+                                );
+                                // 接口业务错误（登录失效/风控/评论区关闭）不是网络抖动，
+                                // 不计入连续失败，避免误触发限流退避和风控告警。
+                                if e.downcast_ref::<comment_fetcher::CommentApiError>().is_none()
+                                {
+                                    state.rate_limiter.record_failure();
+                                }
+                            }
                         }
                     }
                 },
@@ -446,7 +544,13 @@ async fn bot_main_loop(state: Arc<BotState>) {
             .await;
 
             if video_result.is_err() {
-                state.send_log("WARN", &format!("视频 {} 处理超时（120秒），跳过该视频", video.bvid));
+                state.send_log(
+                    "WARN",
+                    &format!(
+                        "视频 {} 处理超时（{}秒），跳过该视频",
+                        video.bvid, PER_VIDEO_TIMEOUT_SECS
+                    ),
+                );
             }
         }
 
@@ -482,8 +586,20 @@ async fn bot_main_loop(state: Arc<BotState>) {
         }
     }
 
-    state.running.store(false, Ordering::Relaxed);
-    let _ = state.event_tx.send(BotEvent::Status { running: false });
+    let total = state.history.lock().await.total_replied();
+    {
+        let _lifecycle = state
+            .lifecycle_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.running.store(false, Ordering::Release);
+        let _ = state.event_tx.send(BotEvent::Status { running: false });
+    }
+    // 停止请求不再由命令层立即清掉 running，循环退出时统一推一次统计，
+    // 让前端在真正停止后刷新状态。
+    state
+        .send_stats(total, state.rate_limiter.failure_count())
+        .await;
     state.send_log("INFO", "机器人主循环已退出");
 }
 
@@ -912,6 +1028,11 @@ async fn process_comments(
         let parent_id = comment.comment_id.as_str();
 
         state.rate_limiter.wait().await;
+        // 生成期间用户点了停止：不要等 AI 跑完后再把回复发出去。
+        if state.shutdown.load(Ordering::Relaxed) {
+            state.send_log("INFO", "收到停止请求，取消发表这条回复");
+            break;
+        }
         match reply::reply_comment(
             client,
             &video.bvid,
@@ -1580,6 +1701,7 @@ mod tests {
 
         Arc::new(BotState {
             config: RwLock::new(RawConfig::default()),
+            app_config: crate::config::AppConfig::with_path(dir.join("config.toml")),
             history: Mutex::new(HistoryManager::new(&db)),
             cookie_manager: Mutex::new(CookieManager::from_client(client)),
             running: AtomicBool::new(false),
@@ -1593,6 +1715,8 @@ mod tests {
             history_available,
             last_cookie_check: Mutex::new(None),
             ai_budget_alert_day: Mutex::new(None),
+            lifecycle_lock: std::sync::Mutex::new(()),
+            config_update_lock: Mutex::new(()),
         })
     }
 

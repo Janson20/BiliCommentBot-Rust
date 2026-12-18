@@ -137,15 +137,19 @@ fn stop_bot_from_tray<R: Runtime>(app: &AppHandle<R>) {
     let Some(bot) = app.try_state::<Arc<BotState>>() else {
         return;
     };
-    if !bot.running.load(Ordering::Relaxed) {
-        log::debug!("托盘停止：机器人本就未在运行");
-        return;
+    {
+        let _lifecycle = bot
+            .lifecycle_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !bot.running.load(Ordering::Acquire) {
+            log::debug!("托盘停止：机器人本就未在运行");
+            return;
+        }
+        bot.shutdown.store(true, Ordering::Release);
     }
-    bot.shutdown.store(true, Ordering::Relaxed);
-    bot.running.store(false, Ordering::Relaxed);
-    let _ = bot.event_tx.send(crate::bot::BotEvent::Status { running: false });
-    bot.send_log("INFO", "已从托盘菜单停止机器人");
-    log::info!("托盘菜单：已停止机器人");
+    bot.send_log("INFO", "已从托盘菜单请求停止机器人，等待当前操作结束");
+    log::info!("托盘菜单：已请求停止机器人");
 }
 
 /// 托盘：立即检查

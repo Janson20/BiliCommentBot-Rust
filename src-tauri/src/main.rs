@@ -154,6 +154,7 @@ fn main() {
 
             let bot_state = Arc::new(BotState {
                 config: RwLock::new(cfg.clone()),
+                app_config: app_config.clone(),
                 history: Mutex::new(history),
                 cookie_manager: Mutex::new(cookie_mgr),
                 running: AtomicBool::new(false),
@@ -167,6 +168,8 @@ fn main() {
                 history_available,
                 last_cookie_check: Mutex::new(None),
                 ai_budget_alert_day: Mutex::new(None),
+                lifecycle_lock: std::sync::Mutex::new(()),
+                config_update_lock: Mutex::new(()),
             });
 
             // 后台任务：广播 BotEvent 到 Tauri 窗口

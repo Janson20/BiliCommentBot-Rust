@@ -9,7 +9,7 @@
 /// 就等于永久丢一条回复。现在由 [`RetryPolicy`] 统一提供重试。
 use rand::Rng;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 /// B站频率限制相关错误码
@@ -69,6 +69,48 @@ pub fn retryable(message: impl Into<String>, retry_after: Option<u64>) -> anyhow
     anyhow::Error::new(RetryableError::new(message, retry_after))
 }
 
+/// 标记「操作被调用方主动取消」（例如用户请求停止机器人）。
+#[derive(Debug, Clone, Copy)]
+pub struct CancelledError;
+
+impl std::fmt::Display for CancelledError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "操作已取消")
+    }
+}
+
+impl std::error::Error for CancelledError {}
+
+/// 构造一个取消错误
+pub fn cancelled() -> anyhow::Error {
+    anyhow::Error::new(CancelledError)
+}
+
+/// 判断错误链中是否包含取消标记
+pub fn is_cancelled(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<CancelledError>().is_some()
+}
+
+/// 在等待期间周期性检查取消标记；返回 `true` 表示被取消。
+async fn sleep_cancellable<F>(duration: Duration, is_cancelled: &mut F) -> bool
+where
+    F: FnMut() -> bool,
+{
+    const SLICE: Duration = Duration::from_millis(200);
+    let deadline = Instant::now() + duration;
+    loop {
+        if is_cancelled() {
+            return true;
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return false;
+        }
+        let remaining = deadline.saturating_duration_since(now);
+        tokio::time::sleep(remaining.min(SLICE)).await;
+    }
+}
+
 /// 从响应头解析 `Retry-After`（仅支持秒数形式）
 pub fn parse_retry_after(headers: &reqwest::header::HeaderMap) -> Option<u64> {
     headers
@@ -122,11 +164,33 @@ impl RetryPolicy {
         F: FnMut() -> Fut,
         Fut: std::future::Future<Output = anyhow::Result<T>>,
     {
+        self.run_cancellable(label, || false, &mut op).await
+    }
+
+    /// 与 [`Self::run`] 相同，但每次尝试前、以及重试等待期间都会检查
+    /// `is_cancelled`；取消时返回 [`CancelledError`]。
+    pub async fn run_cancellable<T, F, Fut, C>(
+        &self,
+        label: &str,
+        mut is_cancelled: C,
+        mut op: F,
+    ) -> anyhow::Result<T>
+    where
+        F: FnMut() -> Fut,
+        Fut: std::future::Future<Output = anyhow::Result<T>>,
+        C: FnMut() -> bool,
+    {
         let mut attempt = 0u32;
         loop {
+            if is_cancelled() {
+                return Err(cancelled());
+            }
             match op().await {
                 Ok(value) => return Ok(value),
                 Err(err) => {
+                    if is_cancelled() {
+                        return Err(cancelled());
+                    }
                     let retry_after = err
                         .downcast_ref::<RetryableError>()
                         .and_then(|r| r.retry_after);
@@ -153,7 +217,9 @@ impl RetryPolicy {
                         wait.as_secs_f64(),
                         err
                     );
-                    tokio::time::sleep(wait).await;
+                    if sleep_cancellable(wait, &mut is_cancelled).await {
+                        return Err(cancelled());
+                    }
                     attempt += 1;
                 }
             }
@@ -207,8 +273,8 @@ impl RateLimiter {
         }
     }
 
-    /// 等待直到可以发送请求（异步非阻塞）
-    pub async fn wait(&self) {
+    /// 计算本次请求需要等待的时长，并更新上次请求时间。
+    fn next_wait_duration(&self) -> Duration {
         let sleep_time = {
             let mut a = self.adaptive_interval.lock().unwrap();
             let v = self.current_interval();
@@ -225,8 +291,27 @@ impl RateLimiter {
             needed
         };
         if sleep_time > 0.0 {
-            tokio::time::sleep(Duration::from_secs_f64(sleep_time)).await;
+            Duration::from_secs_f64(sleep_time)
+        } else {
+            Duration::ZERO
         }
+    }
+
+    /// 等待直到可以发送请求（异步非阻塞）
+    pub async fn wait(&self) {
+        let sleep_time = self.next_wait_duration();
+        if !sleep_time.is_zero() {
+            tokio::time::sleep(sleep_time).await;
+        }
+    }
+
+    /// 等待直到可以发送请求；若期间收到停止请求则提前返回 `false`。
+    pub async fn wait_cancellable(&self, shutdown: &AtomicBool) -> bool {
+        let wait = self.next_wait_duration();
+        if wait.is_zero() {
+            return !shutdown.load(Ordering::Relaxed);
+        }
+        !sleep_cancellable(wait, &mut || shutdown.load(Ordering::Relaxed)).await
     }
 
     pub fn record_success(&self) {
@@ -272,7 +357,10 @@ pub fn is_bili_rate_limited_text(text: &str, status: reqwest::StatusCode) -> boo
 
 /// 服务器错误（5xx）通常也值得重试
 pub fn is_retryable_status(status: reqwest::StatusCode) -> bool {
-    status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS
+    status.is_server_error()
+        || status == reqwest::StatusCode::TOO_MANY_REQUESTS
+        // B站风控/限流也会直接返回 HTTP 412，响应体可能是 HTML
+        || status == reqwest::StatusCode::PRECONDITION_FAILED
 }
 
 #[cfg(test)]
@@ -308,6 +396,13 @@ mod tests {
         assert!(!is_bili_rate_limited_text(
             r#"{"code":-101,"message":"账号未登录"}"#,
             reqwest::StatusCode::OK
+        ));
+    }
+
+    #[test]
+    fn test_http_412_is_retryable() {
+        assert!(is_retryable_status(
+            reqwest::StatusCode::PRECONDITION_FAILED
         ));
     }
 

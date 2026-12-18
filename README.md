@@ -275,7 +275,7 @@ flowchart TD
 取决于你选的引擎：Ollama 全程在本机，评论不离开电脑；DeepSeek 与 OpenAI 兼容端点会把评论正文与上下文发到对应服务商。项目本身没有任何遥测与云端账号。
 
 **会不会在我不在的时候乱回复？**
-建议第一次先把 `dry_run` 设成 `true` 观察一轮。正式运行时仍有三道闸：过滤规则、AI 安全门、`max_process` 每轮上限；随时可从托盘菜单停止。
+建议第一次先把 `dry_run` 设成 `true` 观察一轮。正式运行时仍有三道闸：过滤规则、AI 安全门、`max_process` 每轮上限；随时可从界面或托盘菜单停止，停止会等待当前操作收尾并取消尚未发表的回复。
 
 **API Key 与 Cookie 存在哪？安全吗？**
 存在本机 `%APPDATA%\BiliCommentBot-RS\config.toml`，明文。共用电脑请启用启动密码——它只挡界面，不加密磁盘文件。详见[数据与备份](docs/data-and-backup.md#安全须知)。

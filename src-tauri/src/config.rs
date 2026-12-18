@@ -3,7 +3,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 
 // ════════════════════════════════════════════════════════════════
 //  配置数据结构
@@ -787,8 +787,9 @@ fn default_close_action() -> String { "ask".into() }
 //  运行时配置管理器 (AppConfig)
 // ════════════════════════════════════════════════════════════════
 
+#[derive(Clone)]
 pub struct AppConfig {
-    inner: RwLock<ConfigState>,
+    inner: Arc<RwLock<ConfigState>>,
 }
 
 struct ConfigState {
@@ -807,7 +808,7 @@ impl AppConfig {    /// 新建配置管理器，自动尝试从用户数据目�
     pub fn with_path(file_path: PathBuf) -> Self {
         let config = Self::load_or_default(&file_path);
         Self {
-            inner: RwLock::new(ConfigState { config, file_path }),
+            inner: Arc::new(RwLock::new(ConfigState { config, file_path })),
         }
     }
 
@@ -818,25 +819,43 @@ impl AppConfig {    /// 新建配置管理器，自动尝试从用户数据目�
 
     /// 更新配置并保存到文件
     pub fn save(&self, new_config: RawConfig) -> Result<()> {
-        let state = self.inner.read().unwrap();
-        let content = toml::to_string_pretty(&new_config).context("序列化配置失败")?;
-        // 确保目录存在
-        if let Some(parent) = state.file_path.parent() {
-            fs::create_dir_all(parent).context("创建配置目录失败")?;
-        }
-        fs::write(&state.file_path, &content).context("写入配置文件失败")?;
-        drop(state);
-        // 更新内存中的配置
-        self.inner.write().unwrap().config = new_config;
+        let mut state = self
+            .inner
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        Self::write_config_file(&state.file_path, &new_config)?;
+        // 文件写入成功后再更新内存，避免写盘失败时内存与磁盘不一致
+        state.config = new_config;
         Ok(())
+    }
+
+    /// 原子地读取-修改-保存配置。
+    ///
+    /// 修改闭包在当前最新配置的副本上执行，全程持有写锁，避免并发保存时
+    /// 用旧快照覆盖其他模块刚写入的字段（例如自动刷新后的 Cookie）。
+    pub fn update<F>(&self, mutate: F) -> Result<RawConfig>
+    where
+        F: FnOnce(&mut RawConfig),
+    {
+        let mut state = self
+            .inner
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut new_config = state.config.clone();
+        mutate(&mut new_config);
+        Self::write_config_file(&state.file_path, &new_config)?;
+        state.config = new_config.clone();
+        Ok(new_config)
     }
 
     /// 重新从磁盘加载配置
     pub fn reload(&self) -> Result<RawConfig> {
-        let state = self.inner.read().unwrap();
+        let mut state = self
+            .inner
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let config = Self::load_or_default(&state.file_path);
-        drop(state);
-        self.inner.write().unwrap().config = config.clone();
+        state.config = config.clone();
         Ok(config)
     }
 
@@ -846,6 +865,16 @@ impl AppConfig {    /// 新建配置管理器，自动尝试从用户数据目�
     }
 
     // ── 内部方法 ──
+
+    /// 串行化配置文件写入（调用方需持有 `self.inner` 的写锁）。
+    fn write_config_file(file_path: &PathBuf, config: &RawConfig) -> Result<()> {
+        let content = toml::to_string_pretty(config).context("序列化配置失败")?;
+        if let Some(parent) = file_path.parent() {
+            fs::create_dir_all(parent).context("创建配置目录失败")?;
+        }
+        fs::write(file_path, &content).context("写入配置文件失败")?;
+        Ok(())
+    }
 
     /// 配置文件在用户数据目录下（不使用 CWD，原因见 `paths` 模块文档）
     fn default_config_path() -> PathBuf {

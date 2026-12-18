@@ -116,8 +116,12 @@ impl CookieManager {
                 continue;
             }
             if let Some((key, value)) = part.split_once('=') {
+                let key = key.trim();
+                if is_cookie_attribute(key) {
+                    continue;
+                }
                 self.cookies
-                    .insert(key.trim().to_string(), value.trim().to_string());
+                    .insert(key.to_string(), value.trim().to_string());
             }
         }
     }
@@ -126,6 +130,7 @@ impl CookieManager {
     pub fn get_cookie_str(&self) -> String {
         self.cookies
             .iter()
+            .filter(|(k, _)| !is_cookie_attribute(k))
             .map(|(k, v)| format!("{}={}", k, v))
             .collect::<Vec<_>>()
             .join("; ")
@@ -219,14 +224,17 @@ impl CookieManager {
         // 从响应头的 Set-Cookie 提取关键 Cookie（扫码成功时 B站 通过 HTTP header 下发）
         for header_value in resp.headers().get_all("set-cookie") {
             if let Ok(cookie_str) = header_value.to_str() {
-                for part in cookie_str.split(';') {
-                    let part = part.trim();
-                    if let Some((key, value)) = part.split_once('=') {
-                        let k = key.trim().to_string();
-                        let v = value.trim().to_string();
-                        if !v.is_empty() {
-                            cookies.insert(k, v);
-                        }
+                // 只取第一个 name=value；Path/Domain/Expires/SameSite 等是
+                // Set-Cookie 属性，不是要回传给服务端的 Cookie。
+                if let Some((key, value)) = cookie_str
+                    .split(';')
+                    .next()
+                    .and_then(|part| part.trim().split_once('='))
+                {
+                    let k = key.trim().to_string();
+                    let v = value.trim().to_string();
+                    if !v.is_empty() {
+                        cookies.insert(k, v);
                     }
                 }
             }
@@ -457,20 +465,26 @@ impl CookieManager {
             .await
             .context("刷新Cookie请求失败")?;
 
-        // 提取响应中的 Set-Cookie 头
-        for cookie_header in resp.headers().get_all("set-cookie") {
-            if let Ok(cookie_str) = cookie_header.to_str() {
-                if let Some((key, value)) = cookie_str.split_once('=') {
-                    // 去掉路径和过期信息
-                    let val = value.split(';').next().unwrap_or("");
-                    self.cookies
-                        .insert(key.to_string(), val.to_string());
-                }
-            }
-        }
+        // 先收集响应里的 Set-Cookie，等确认刷新成功后再覆盖内存中的 Cookie。
+        // 刷新失败时响应也可能下发清空/删除 Cookie 的头，提前写入会把原本
+        // 还能用的登录凭证弄坏。
+        let set_cookies: Vec<(String, String)> = resp
+            .headers()
+            .get_all("set-cookie")
+            .iter()
+            .filter_map(|cookie_header| {
+                let cookie_str = cookie_header.to_str().ok()?;
+                let (key, value) = cookie_str.split_once('=')?;
+                let value = value.split(';').next().unwrap_or("");
+                Some((key.trim().to_string(), value.trim().to_string()))
+            })
+            .collect();
 
         let json: serde_json::Value = resp.json().await?;
         if json["code"].as_i64() == Some(0) {
+            for (key, value) in set_cookies {
+                self.cookies.insert(key, value);
+            }
             let data = &json["data"];
             let new_refresh_token = data["refresh_token"]
                 .as_str()
@@ -574,4 +588,47 @@ fn current_timestamp() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
+}
+
+/// Set-Cookie 属性名不是 Cookie 本身。旧版本可能把这些字段一起存进
+/// config.toml / cookie 文件，加载后需要过滤掉，避免污染请求头。
+fn is_cookie_attribute(key: &str) -> bool {
+    matches!(
+        key.to_ascii_lowercase().as_str(),
+        "path"
+            | "domain"
+            | "expires"
+            | "max-age"
+            | "secure"
+            | "httponly"
+            | "samesite"
+            | "priority"
+            | "partitioned"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_cookie_attributes_are_filtered() {
+        let mut cm = CookieManager::from_client(reqwest::Client::new());
+        cm.set_cookie_from_str(
+            "SESSDATA=abc; Path=/; Domain=.bilibili.com; \
+             Expires=Mon, 14 Jun 2027 14:44:37 GMT; bili_jct=xyz",
+        );
+        assert_eq!(cm.cookies.get("SESSDATA").map(String::as_str), Some("abc"));
+        assert_eq!(cm.cookies.get("bili_jct").map(String::as_str), Some("xyz"));
+        assert!(cm.cookies.get("Path").is_none());
+        assert!(cm.cookies.get("Domain").is_none());
+        assert!(cm.cookies.get("Expires").is_none());
+
+        // 旧版 cookie 文件里可能已经存了属性，读取时同样要过滤。
+        cm.cookies.insert("Path".into(), "/".into());
+        let cookie_str = cm.get_cookie_str();
+        assert!(cookie_str.contains("SESSDATA=abc"));
+        assert!(cookie_str.contains("bili_jct=xyz"));
+        assert!(!cookie_str.contains("Path="));
+    }
 }

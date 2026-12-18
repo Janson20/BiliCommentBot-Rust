@@ -31,21 +31,23 @@ pub async fn start_bot(state: State<'_, Arc<BotState>>) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn stop_bot(state: State<'_, Arc<BotState>>) -> Result<(), String> {
-    if !state.running.load(std::sync::atomic::Ordering::Relaxed) {
-        return Err("机器人未在运行".into());
+    {
+        let _lifecycle = state
+            .lifecycle_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !state.running.load(std::sync::atomic::Ordering::Acquire) {
+            return Err("机器人未在运行".into());
+        }
+        state
+            .shutdown
+            .store(true, std::sync::atomic::Ordering::Release);
     }
-    state
-        .shutdown
-        .store(true, std::sync::atomic::Ordering::Relaxed);
-    state
-        .running
-        .store(false, std::sync::atomic::Ordering::Relaxed);
-    let _ = state.event_tx.send(BotEvent::Status { running: false });
-    let total = state.history.lock().await.total_replied();
-    state
-        .send_stats(total, state.rate_limiter.failure_count())
-        .await;
-    log::info!("机器人已停止");
+    // 不在这里把 running 置为 false：主循环可能正在拉评论或处理评论，
+    // 必须等它退出并自行清掉 running 后才能重新启动，否则旧的循环会被
+    // 新一次启动重置 shutdown 后继续运行，导致两个循环同时回复。
+    state.send_log("INFO", "已请求停止机器人，等待当前操作结束");
+    log::info!("已请求停止机器人");
     Ok(())
 }
 
@@ -82,6 +84,8 @@ pub async fn save_config(
     bot_state: State<'_, Arc<BotState>>,
     new_config: crate::config::RawConfig,
 ) -> Result<(), String> {
+    // 与自动刷新 Cookie 等后台配置更新串行，避免两边互相覆盖
+    let _guard = bot_state.config_update_lock.lock().await;
     app_config.save(new_config.clone()).map_err(|e| e.to_string())?;
     // 即时写入 bot_state.config，使 get_video_list / check_ollama_availability 等
     // 读取 bot_state.config 的命令立即反映新配置，无需等待主循环下一轮
@@ -132,6 +136,7 @@ pub async fn migrate_from_old_project(
                 Err(e) => errors.push(format!("config.toml: {}", e)),
                 Ok(_) => {
                     migrated.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let _guard = bot_state.config_update_lock.lock().await;
                     if let Ok(cfg) = app_config.reload() {
                         // 迁移进来的配置立即生效
                         *bot_state.config.write().await = cfg.clone();
@@ -212,7 +217,6 @@ pub async fn generate_qrcode(
 
 #[tauri::command]
 pub async fn poll_qr_login(
-    app_config: State<'_, AppConfig>,
     bot_state: State<'_, Arc<BotState>>,
     qrcode_key: String,
 ) -> Result<crate::cookie::QrPollResult, String> {
@@ -240,16 +244,12 @@ pub async fn poll_qr_login(
         };
         drop(cm);
 
-        // 更新 bot_state 内存配置
+        // 更新 bot_state 内存配置并持久化到 config.toml
+        if let Err(e) = bot_state
+            .apply_credential_update(&cookie_str, &refresh_token, uid.as_deref())
+            .await
         {
-            let mut cfg = bot_state.config.write().await;
-            cfg.bilibili.cookie = cookie_str;
-            cfg.bilibili.refresh_token = refresh_token;
-            if let Some(u) = uid {
-                cfg.bilibili.uid = u;
-            }
-            // 持久化到 config.toml
-            let _ = app_config.save(cfg.clone());
+            log::warn!("扫码 Cookie 已保存到 Cookie 文件，但写入 config.toml 失败: {}", e);
         }
     }
 
@@ -269,19 +269,32 @@ pub async fn refresh_cookie(
     bot_state: State<'_, Arc<BotState>>,
 ) -> Result<serde_json::Value, String> {
     let mut cm = bot_state.cookie_manager.lock().await;
-    match cm.refresh_cookie().await {
+    let outcome = cm.refresh_cookie().await;
+    let result = match outcome {
         Ok((success, msg, new_token)) => {
             if success {
                 let _ = cm.save_to_file(&paths::cookie_file());
+                let cookie_str = cm.get_cookie_str();
+                let refresh_token = cm.refresh_token.clone();
+                drop(cm);
+                // 与自动刷新保持一致：同步回写 config.toml 与内存配置，
+                // 否则重启时会被 config.toml 中的旧 Cookie 覆盖。
+                if let Err(e) = bot_state
+                    .apply_credential_update(&cookie_str, &refresh_token, None)
+                    .await
+                {
+                    log::warn!("手动刷新 Cookie 后保存配置失败: {}", e);
+                }
             }
-            Ok(serde_json::json!({
+            serde_json::json!({
                 "success": success,
                 "message": msg,
                 "refresh_token": new_token,
-            }))
+            })
         }
-        Err(e) => Err(e.to_string()),
-    }
+        Err(e) => return Err(e.to_string()),
+    };
+    Ok(result)
 }
 
 /// 手动设置 Cookie。
@@ -291,7 +304,6 @@ pub async fn refresh_cookie(
 /// 现在校验失败会完整恢复原有凭证，并把校验结果返回给前端。
 #[tauri::command]
 pub async fn set_cookie_manually(
-    app_config: State<'_, AppConfig>,
     bot_state: State<'_, Arc<BotState>>,
     cookie_str: String,
     refresh_token: Option<String>,
@@ -329,14 +341,11 @@ pub async fn set_cookie_manually(
 
     // 与扫码登录保持一致：同步写入 config.toml，
     // 否则「已登录」判定与依赖 uid 取视频列表的逻辑都会失效
+    if let Err(e) = bot_state
+        .apply_credential_update(&cookie_saved, &refresh_token_saved, uid.as_deref())
+        .await
     {
-        let mut cfg = bot_state.config.write().await;
-        cfg.bilibili.cookie = cookie_saved;
-        cfg.bilibili.refresh_token = refresh_token_saved;
-        if let Some(u) = uid {
-            cfg.bilibili.uid = u;
-        }
-        let _ = app_config.save(cfg.clone());
+        log::warn!("手动设置 Cookie 已保存到 Cookie 文件，但写入 config.toml 失败: {}", e);
     }
 
     Ok(verify)
@@ -942,19 +951,26 @@ pub async fn set_password(
     app_config: State<'_, AppConfig>,
     password: String,
 ) -> Result<(), String> {
-    let mut cfg = app_config.get();
     if password.is_empty() {
-        cfg.auth.enabled = false;
-        cfg.auth.password = String::new();
+        app_config
+            .update(|cfg| {
+                cfg.auth.enabled = false;
+                cfg.auth.password = String::new();
+            })
+            .map_err(|e| e.to_string())?;
     } else if password.chars().count() < 4 {
         return Err("密码至少需要 4 个字符".into());
     } else {
-        cfg.auth.enabled = true;
         let hashed = hash(password.as_bytes(), DEFAULT_COST)
             .map_err(|e| format!("密码哈希失败: {}", e))?;
-        cfg.auth.password = hashed;
+        app_config
+            .update(|cfg| {
+                cfg.auth.enabled = true;
+                cfg.auth.password = hashed;
+            })
+            .map_err(|e| e.to_string())?;
     }
-    app_config.save(cfg).map_err(|e| e.to_string())
+    Ok(())
 }
 
 /// 验证密码。支持 bcrypt 以及旧版 SHA-256 哈希（自动升级）
@@ -984,10 +1000,19 @@ pub async fn verify_password(
         // 自动升级为 bcrypt
         let upgraded = hash(input.as_bytes(), DEFAULT_COST)
             .map_err(|e| format!("密码升级失败: {}", e))?;
-        let mut new_cfg = app_config.get();
-        new_cfg.auth.password = upgraded;
-        app_config.save(new_cfg).map_err(|e| e.to_string())?;
-        log::info!("旧版 SHA-256 密码已自动升级为 bcrypt");
+        let old_stored = stored.clone();
+        let mut upgraded_applied = false;
+        app_config
+            .update(|cfg| {
+                if cfg.auth.password == old_stored {
+                    cfg.auth.password = upgraded;
+                    upgraded_applied = true;
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        if upgraded_applied {
+            log::info!("旧版 SHA-256 密码已自动升级为 bcrypt");
+        }
         return Ok(true);
     }
 
@@ -1007,10 +1032,10 @@ pub async fn get_autostart_status(
     let launch_command = crate::autostart::launch_command().unwrap_or_default();
 
     // 配置文件里的记录可能与注册表不一致（用户在任务管理器里禁用等），以注册表为准
-    let mut current = app_config.get();
-    if current.app.autostart != enabled {
-        current.app.autostart = enabled;
-        app_config.save(current).map_err(|e| e.to_string())?;
+    if app_config.get().app.autostart != enabled {
+        app_config
+            .update(|cfg| cfg.app.autostart = enabled)
+            .map_err(|e| e.to_string())?;
     }
 
     Ok(serde_json::json!({
@@ -1031,10 +1056,9 @@ pub async fn set_autostart(
 
     // 以注册表实际状态为准（写失败或系统策略拦截时不至于撒谎）
     let actual = crate::autostart::is_enabled();
-    let mut current = app_config.get();
-    current.app.autostart = actual;
-    app_config
-        .save(current.clone())
+    let _guard = bot_state.config_update_lock.lock().await;
+    let current = app_config
+        .update(|cfg| cfg.app.autostart = actual)
         .map_err(|e| e.to_string())?;
     // 同步内存配置，避免 bot_state 中的副本过期
     *bot_state.config.write().await = current.clone();

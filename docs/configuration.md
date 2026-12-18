@@ -54,7 +54,7 @@ enabled = true
 | `check_interval` | `60` | 每轮检查的间隔（秒） |
 | `auto_refresh_cookie` | `true` | 是否自动刷新 Cookie |
 | `cookie_refresh_interval` | `30` | Cookie 状态检查的最小间隔（分钟），避免每轮都请求 passport 接口 |
-| `max_comment_pages` | `10` | 每个视频最多抓取多少页评论（每页 20 条） |
+| `max_comment_pages` | `10` | 每个视频最多抓取多少页主评论（新版接口每页约 20 条）；每个楼中楼线程也最多翻这么多页（每页 10 条） |
 | `max_video_pages` | `10` | 投稿视频列表最多抓取多少页 |
 
 ## [rate_limit]

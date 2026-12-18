@@ -31,7 +31,7 @@ check_interval = 60
 auto_refresh_cookie = true
 # Cookie 状态检查的最小间隔（分钟）。避免每轮都去敲 passport 接口。
 cookie_refresh_interval = 30
-# 每个视频最多抓取多少页评论（每页 20 条）。
+# 每个视频最多抓取多少页主评论（新版接口每页约 20 条）；楼中楼每个线程也最多翻这么多页。
 max_comment_pages = 10
 # 视频列表最多抓取多少页。
 max_video_pages = 10
