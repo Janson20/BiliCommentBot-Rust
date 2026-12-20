@@ -41,9 +41,6 @@
 
 整个应用是 Windows 原生桌面程序，不依赖 Docker、不需要开浏览器：安装包 NSIS 版 2.79 MB、MSI 版 3.82 MB（Tauri 2.13 本地构建产物实测），前端脚本与样式约 205 KB、gzip 后约 59 KB，所有配置与历史都在本机 `%APPDATA%\BiliCommentBot-RS`。
 
-> [!NOTE]
-> 当前稳定版为 v1.0.0；`main` 分支含尚未发版的改动，逐条记录在 [CHANGELOG.md](CHANGELOG.md)。
-
 ---
 
 ## 功能
@@ -267,7 +264,6 @@ flowchart TD
 | [数据与备份](docs/data-and-backup.md) | 数据目录解析顺序、文件清单、备份迁移、升级与清理、安全须知 |
 | [开发与发版](docs/development.md) | 环境要求、目录结构、测试与 clippy、`release.py` 发版、CI 工作流 |
 | [常见问题与排查](docs/troubleshooting.md) | 不回复、登录失效、限流、Ollama 连不上、历史库损坏等按现象排查 |
-| [CHANGELOG.md](CHANGELOG.md) | 未发版改动；已发布版本见 [Releases](https://github.com/Janson20/BiliCommentBot-Rust/releases) |
 | [config.example.toml](src-tauri/config.example.toml) | 带注释的完整配置参考，不含任何凭证 |
 
 ---
