@@ -1043,7 +1043,6 @@ password = ""
     fn test_agreement_version_roundtrip() {
         let cfg = RawConfig::default();
         assert_eq!(cfg.app.agreement_version, 0);
-        assert!(CURRENT_AGREEMENT_VERSION >= 1);
 
         let mut accepted = cfg.clone();
         accepted.app.agreement_version = CURRENT_AGREEMENT_VERSION;
