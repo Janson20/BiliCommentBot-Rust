@@ -5,6 +5,7 @@
   import Sidebar from "./components/Sidebar.svelte";
   import Toast from "./components/Toast.svelte";
   import UpdateBanner from "./components/UpdateBanner.svelte";
+  import AgreementGate from "./components/AgreementGate.svelte";
   import Dashboard from "./pages/Dashboard.svelte";
   import Login from "./pages/Login.svelte";
   import Config from "./pages/Config.svelte";
@@ -31,9 +32,12 @@
     getUpdateStatus,
   } from "./lib/api.js";
   import { isAiConfigured, isLoggedIn, needsSetupWizard } from "./lib/setup.js";
+  import { isAgreementAccepted } from "./lib/legal.js";
 
   // null = 尚在检测（显示加载页，避免已配置用户看到向导闪现）
   let wizardDone = null;
+  // 首次使用协议确认：null = 检测中，false = 需先同意，true = 已同意
+  let agreementAccepted = null;
   let route = "/";           // 本地变量，绑定 store
   let unsubRoute = null;    // store 订阅取消函数
   let unlistenFn = null;    // event 取消函数
@@ -110,51 +114,22 @@
       .then((status) => { if (status) updateStatus.set(status); })
       .catch(() => {});
 
-    // 后台加载配置 → 决定是否显示新手向导
-    // 首次使用条件：AI 未配置好，或未登录 B 站（且此前未完成过向导）
+    // 后台加载配置：先判断协议是否已同意；同意后才做登录校验与向导判定
     (async () => {
       let cfg = null;
       try {
         cfg = await getConfig();
       } catch (_) {}
 
-      // 密码保护：若启用了访问密码，先锁屏
+      if (!isAgreementAccepted(cfg)) {
+        agreementAccepted = false;
+        return;
+      }
+      agreementAccepted = true;
       if (cfg?.auth?.enabled && cfg?.auth?.password) {
         locked = true;
       }
-
-      const hasLogin = isLoggedIn(cfg);
-      const hasAi = isAiConfigured(cfg);
-      // 配置里没有登录信息，但 Cookie 可能只存在于 bilibili_cookie.json
-      const needsLiveCheck = hasAi && !hasLogin;
-      const liveLogin = needsLiveCheck ? await hasLiveLogin() : false;
-
-      // 已完成过向导，或登录 + AI 都已配置齐全 → 不再打扰
-      wizardDone = !needsSetupWizard(cfg, liveLogin);
-
-      // 启动时同步机器人运行状态（事件未到达前避免显示陈旧的"已停止"）
-      try {
-        const st = await getBotStatus();
-        if (st) {
-          isRunning.set(!!st.running);
-          botStats.set({
-            total_replied: st.total_replied ?? 0,
-            start_time: st.start_time ?? null,
-            last_check: st.last_check ?? null,
-            consecutive_failures: st.consecutive_failures ?? 0,
-          });
-        }
-      } catch (_) {}
-
-      // 需要兜底校验时上面已调用过 verifyCookie，避免重复请求
-      if (!needsLiveCheck) {
-        try {
-          const result = await verifyCookie();
-          if (result?.valid) {
-            loginStatus.set({ loggedIn: true, uname: result.uname, uid: result.uid });
-          }
-        } catch (_) {}
-      }
+      await bootAfterAgreement(cfg);
     })();
   });
 
@@ -163,6 +138,54 @@
     if (unlistenFn) unlistenFn();
     if (unlistenUpdateFn) unlistenUpdateFn();
   });
+
+  /// 用户同意协议后的完整启动流程（登录校验、向导判定、状态同步）
+  async function bootAfterAgreement(cfg) {
+    const hasLogin = isLoggedIn(cfg);
+    const hasAi = isAiConfigured(cfg);
+    // 配置里没有登录信息，但 Cookie 可能只存在于 bilibili_cookie.json
+    const needsLiveCheck = hasAi && !hasLogin;
+    const liveLogin = needsLiveCheck ? await hasLiveLogin() : false;
+
+    // 已完成过向导，或登录 + AI 都已配置齐全 → 不再打扰
+    wizardDone = !needsSetupWizard(cfg, liveLogin);
+
+    // 启动时同步机器人运行状态（事件未到达前避免显示陈旧的"已停止"）
+    try {
+      const st = await getBotStatus();
+      if (st) {
+        isRunning.set(!!st.running);
+        botStats.set({
+          total_replied: st.total_replied ?? 0,
+          start_time: st.start_time ?? null,
+          last_check: st.last_check ?? null,
+          consecutive_failures: st.consecutive_failures ?? 0,
+        });
+      }
+    } catch (_) {}
+
+    // 需要兜底校验时上面已调用过 verifyCookie，避免重复请求
+    if (!needsLiveCheck) {
+      try {
+        const result = await verifyCookie();
+        if (result?.valid) {
+          loginStatus.set({ loggedIn: true, uname: result.uname, uid: result.uid });
+        }
+      } catch (_) {}
+    }
+  }
+
+  async function handleAgreementAccepted() {
+    agreementAccepted = true;
+    let cfg = null;
+    try {
+      cfg = await getConfig();
+    } catch (_) {}
+    if (cfg?.auth?.enabled && cfg?.auth?.password) {
+      locked = true;
+    }
+    await bootAfterAgreement(cfg);
+  }
 
   function handleWizardDone() {
     wizardDone = true;
@@ -189,7 +212,15 @@
   }
 </script>
 
-{#if locked}
+{#if agreementAccepted === null}
+  <div class="app-layout">
+    <div class="full-content">
+      <div class="boot-loading">加载中...</div>
+    </div>
+  </div>
+{:else if !agreementAccepted}
+  <AgreementGate on:accepted={handleAgreementAccepted} />
+{:else if locked}
   <div class="lock-screen">
     <form class="lock-card" on:submit|preventDefault={handleUnlock}>
       <div class="lock-icon">🔒</div>

@@ -258,3 +258,5 @@ auto_start_bot = true
 auto_update = true
 # 是否已完成首次配置向导。
 setup_complete = false
+# 已同意的《用户协议》与《隐私政策》版本（0 = 尚未同意，首次启动需在界面同意）。
+agreement_version = 0

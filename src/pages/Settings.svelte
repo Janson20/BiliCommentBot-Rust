@@ -16,6 +16,12 @@
     installUpdate,
   } from "../lib/api.js";
   import { showToast, updateStatus } from "../lib/stores.js";
+  import LegalDocument from "../components/LegalDocument.svelte";
+  import { LEGAL_VERSION } from "../lib/legal.js";
+
+  // 协议查看弹层（null=关闭；"terms" / "privacy"）
+  let legalTab = null;
+  let agreedVersion = 0;
 
   let pwdInput = "";
   let pwdConfirm = "";
@@ -129,6 +135,7 @@
       closeAction = cfg.app?.close_action || "ask";
       autoStartBot = cfg.app?.auto_start_bot !== false;   // 缺省视为开启
       autoUpdate = cfg.app?.auto_update !== false;        // 缺省视为开启
+      agreedVersion = Number(cfg.app?.agreement_version || 0);
     } catch (_) {}
 
     // 开机自启状态以后端（注册表）为准
@@ -646,8 +653,33 @@
     <p>BiliCommentBot-RS v1.0.2</p>
     <p class="sub">Rust + Tauri + Svelte 构建 · Windows 桌面版</p>
     <p class="sub">基于 <a href="https://github.com/Janson20/BiliCommentBot" on:click|preventDefault={() => openUrl("https://github.com/Janson20/BiliCommentBot")}>BiliCommentBot</a> 移植</p>
+    <p class="sub">
+      已同意协议版本：{agreedVersion >= LEGAL_VERSION ? `v${agreedVersion}` : "未同意"}
+    </p>
+    <div class="legal-links">
+      <button type="button" class="btn-secondary" on:click={() => (legalTab = "terms")}>查看用户协议</button>
+      <button type="button" class="btn-secondary" on:click={() => (legalTab = "privacy")}>查看隐私政策</button>
+    </div>
   </div>
 </div>
+
+{#if legalTab}
+  <div
+    class="legal-overlay"
+    role="presentation"
+    on:click|self={() => (legalTab = null)}
+  >
+    <div class="legal-modal" role="dialog" aria-modal="true" aria-label="协议文档">
+      <div class="legal-modal-bar">
+        <span>用户协议与隐私政策</span>
+        <button type="button" class="legal-close" on:click={() => (legalTab = null)}>关闭</button>
+      </div>
+      <div class="legal-modal-body">
+        <LegalDocument initialTab={legalTab} />
+      </div>
+    </div>
+  </div>
+{/if}
 
 <style>
   h1 { font-size: 1.5rem; color: #00b4d8; margin-bottom: 20px; }
@@ -685,6 +717,31 @@
   .about p { color: #b0c4de; font-size: 0.9rem; }
   .about .sub { color: #5a7a9a; font-size: 0.8rem; margin-top: 2px; }
   .about a { color: #00b4d8; }
+  .legal-links { display: flex; gap: 10px; margin-top: 10px; }
+
+  /* ── 协议查看弹层 ── */
+  .legal-overlay {
+    position: fixed; inset: 0; z-index: 50;
+    display: flex; align-items: center; justify-content: center;
+    padding: 24px; background: rgba(5, 10, 20, 0.72);
+  }
+  .legal-modal {
+    display: flex; flex-direction: column;
+    width: min(820px, 100%); height: min(82vh, 720px);
+    padding: 14px 16px 16px;
+    background: #16213e; border: 1px solid #1e3a5f; border-radius: 12px;
+    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
+  }
+  .legal-modal-bar {
+    display: flex; align-items: center; justify-content: space-between;
+    margin-bottom: 10px; font-size: 0.9rem; color: #e0e8f0; font-weight: 600;
+  }
+  .legal-close {
+    padding: 5px 14px; border: 1px solid #1e3a5f; border-radius: 6px;
+    background: #0d1b2a; color: #b0c4de; font-size: 0.8rem; cursor: pointer;
+  }
+  .legal-close:hover { background: #1e3a5f; }
+  .legal-modal-body { flex: 1; min-height: 0; }
 
   /* ── 启动与窗口 ── */
   .hint { color: #5a7a9a; font-size: 0.78rem; }

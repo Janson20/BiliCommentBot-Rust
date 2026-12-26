@@ -57,6 +57,9 @@ export const getDataFiles = () => invoke("get_data_files");
 // clear_all_data → { trashed, total, errors, data_dir, files }
 export const clearAllData = () => invoke("clear_all_data");
 
+// ── 退出程序（不同意协议时使用）──
+export const quitApp = () => invoke("quit_app");
+
 // ── 自动更新 ──
 export const getUpdateStatus = () => invoke("get_update_status");
 export const checkForUpdate = () => invoke("check_for_update");

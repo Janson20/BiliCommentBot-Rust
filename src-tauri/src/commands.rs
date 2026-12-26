@@ -1020,6 +1020,12 @@ pub async fn verify_password(
     Ok(false)
 }
 
+/// 退出程序（首次使用不同意协议时使用）
+#[tauri::command]
+pub fn quit_app(app: tauri::AppHandle) {
+    crate::desktop::quit_app(&app);
+}
+
 // ════════════════════════════════════════════════════════════════
 //  开机自启（Windows 注册表 Run 项）
 // ════════════════════════════════════════════════════════════════

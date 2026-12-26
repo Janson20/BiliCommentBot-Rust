@@ -618,6 +618,13 @@ pub enum CloseAction {
     Exit,
 }
 
+/// 当前《用户协议》与《隐私政策》的版本号。
+///
+/// 必须与前端 `src/lib/legal.js` 的 `LEGAL_VERSION` 保持一致：配置里的
+/// `[app] agreement_version` 低于该值（或缺失）时，启动界面要求用户重新同意，
+/// 同意前不会自动检查更新或自动启动机器人。
+pub const CURRENT_AGREEMENT_VERSION: u32 = 1;
+
 /// 桌面程序行为配置（开机自启 / 关闭窗口行为 / 首次向导状态 / 启动即运行）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppUiConfig {
@@ -637,6 +644,9 @@ pub struct AppUiConfig {
     /// 是否已完成首次配置向导；完成后不再自动弹出向导
     #[serde(default)]
     pub setup_complete: bool,
+    /// 已同意的《用户协议》与《隐私政策》版本；0 = 尚未同意
+    #[serde(default)]
+    pub agreement_version: u32,
 }
 
 impl Default for AppUiConfig {
@@ -647,6 +657,7 @@ impl Default for AppUiConfig {
             auto_start_bot: true,
             auto_update: true,
             setup_complete: false,
+            agreement_version: 0,
         }
     }
 }
@@ -1025,6 +1036,30 @@ password = ""
         let manual: RawConfig = toml::from_str("[app]\nautostart = true\n").unwrap();
         assert!(manual.app.autostart);
         assert!(!manual.app.setup_complete);
+    }
+
+    /// 协议同意版本：默认 0（未同意），写入后能正确往返；旧配置缺该字段按未同意处理
+    #[test]
+    fn test_agreement_version_roundtrip() {
+        let cfg = RawConfig::default();
+        assert_eq!(cfg.app.agreement_version, 0);
+        assert!(CURRENT_AGREEMENT_VERSION >= 1);
+
+        let mut accepted = cfg.clone();
+        accepted.app.agreement_version = CURRENT_AGREEMENT_VERSION;
+        let toml_str = toml::to_string_pretty(&accepted).unwrap();
+        assert!(toml_str.contains(&format!(
+            "agreement_version = {}",
+            CURRENT_AGREEMENT_VERSION
+        )));
+
+        let parsed: RawConfig = toml::from_str(&toml_str).unwrap();
+        assert_eq!(parsed.app.agreement_version, CURRENT_AGREEMENT_VERSION);
+
+        // 手写配置未写该字段时应视为尚未同意
+        let manual: RawConfig = toml::from_str("[app]\nsetup_complete = true\n").unwrap();
+        assert!(manual.app.setup_complete);
+        assert_eq!(manual.app.agreement_version, 0);
     }
 
     /// 配置文件必须落在用户数据目录，绝不能是 CWD

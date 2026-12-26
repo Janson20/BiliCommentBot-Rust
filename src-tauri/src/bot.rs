@@ -201,6 +201,10 @@ pub fn try_start(state: &Arc<BotState>) -> Result<(), String> {
                 .into(),
         );
     }
+    // 未同意当前版本的用户协议 / 隐私政策时不允许启动（界面与托盘入口都经过这里）
+    if state.app_config.get().app.agreement_version < crate::config::CURRENT_AGREEMENT_VERSION {
+        return Err("尚未同意《用户协议》与《隐私政策》，请先在主界面阅读并同意后再启动。".into());
+    }
 
     // 锁内再次确认并原子置位，防止 UI 与托盘并发启动出两个主循环
     if state
@@ -1698,10 +1702,15 @@ mod tests {
         let (event_tx, _) = broadcast::channel(16);
         let (reload_tx, _) = broadcast::channel(4);
         let client = reqwest::Client::builder().build().expect("构建测试 HTTP 客户端失败");
+        // 测试夹具默认视为已同意当前协议，协议门禁由专门的测试覆盖
+        let app_config = crate::config::AppConfig::with_path(dir.join(format!("{db_name}.toml")));
+        let mut accepted = RawConfig::default();
+        accepted.app.agreement_version = crate::config::CURRENT_AGREEMENT_VERSION;
+        let _ = app_config.save(accepted);
 
         Arc::new(BotState {
             config: RwLock::new(RawConfig::default()),
-            app_config: crate::config::AppConfig::with_path(dir.join("config.toml")),
+            app_config,
             history: Mutex::new(HistoryManager::new(&db)),
             cookie_manager: Mutex::new(CookieManager::from_client(client)),
             running: AtomicBool::new(false),
@@ -1740,6 +1749,22 @@ mod tests {
         assert!(
             !state.running.load(Ordering::Relaxed),
             "主循环结束后应复位 running 标记（说明任务确实跑起来了并正常退出）"
+        );
+    }
+
+    /// 未同意当前用户协议 / 隐私政策时必须拒绝启动
+    #[test]
+    fn test_try_start_refuses_before_agreement() {
+        let state = idle_state("start_no_agreement.db", true);
+        let mut cfg = state.app_config.get();
+        cfg.app.agreement_version = 0;
+        state.app_config.save(cfg).unwrap();
+
+        let err = try_start(&state).expect_err("未同意协议时应拒绝启动");
+        assert!(err.contains("用户协议"), "错误信息应说明原因: {}", err);
+        assert!(
+            !state.running.load(Ordering::Relaxed),
+            "被拒绝时不应把状态标成运行中"
         );
     }
 

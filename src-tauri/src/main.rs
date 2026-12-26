@@ -35,7 +35,9 @@ use tauri::{Emitter, Manager};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
 use crate::bot::{BotEvent, BotState};
-use crate::config::{AppConfig, LoggingConfig, RawConfig};
+use crate::config::{
+    AppConfig, CURRENT_AGREEMENT_VERSION, LoggingConfig, RawConfig,
+};
 use crate::cookie::CookieManager;
 use crate::history::HistoryManager;
 use crate::rate_limiter::RateLimiter;
@@ -107,6 +109,9 @@ fn main() {
             let rl = &cfg.rate_limit;
             let autostart_enabled = cfg.app.autostart;
             let start_minimized = autostart::started_minimized();
+            // 尚未同意当前版本的用户协议 / 隐私政策：不静默隐藏、不自动更新、
+            // 不自动启动机器人，等用户在界面上明确同意后再继续
+            let needs_agreement = cfg.app.agreement_version < CURRENT_AGREEMENT_VERSION;
 
             // 初始化 CookieManager（含10秒超时防止挂起）
             let mut cookie_mgr =
@@ -213,10 +218,13 @@ fn main() {
             // 这样开机自启时不会闪出窗口。
             match app.get_webview_window("main") {
                 Some(window) => {
-                    if start_minimized {
+                    if start_minimized && !needs_agreement {
                         let _ = window.hide();
                         log::info!("检测到 {} 参数，主窗口保持隐藏（系统托盘运行）", autostart::MINIMIZED_ARG);
                     } else {
+                        if start_minimized && needs_agreement {
+                            log::info!("尚未同意用户协议与隐私政策，主窗口强制显示以征求同意");
+                        }
                         let _ = window.show();
                         let _ = window.set_focus();
                     }
@@ -228,11 +236,17 @@ fn main() {
             autostart::sync_if_enabled(autostart_enabled);
 
             // 启动后延迟自动检查更新（安装版且未关闭 [app] auto_update 时）
-            updater::spawn_auto_check(app.handle().clone(), update_state);
+            if needs_agreement {
+                log::info!("尚未同意用户协议与隐私政策，跳过启动自动检查更新");
+            } else {
+                updater::spawn_auto_check(app.handle().clone(), update_state);
+            }
 
             // 启动即运行：配置完整且允许自动启动时，直接开始工作，
             // 否则「开机自启」只会拉起托盘图标而机器人并不干活。
-            if cfg.app.auto_start_bot {
+            if needs_agreement {
+                log::info!("尚未同意用户协议与隐私政策，不自动启动机器人");
+            } else if cfg.app.auto_start_bot {
                 if !config_is_runnable(&cfg) {
                     log::info!("配置尚不完整（未登录或未配置 AI），不自动启动机器人");
                 } else {
@@ -277,6 +291,7 @@ fn main() {
             commands::verify_password,
             commands::clear_all_data,
             commands::get_data_files,
+            commands::quit_app,
             commands::get_autostart_status,
             commands::set_autostart,
             commands::get_update_status,
